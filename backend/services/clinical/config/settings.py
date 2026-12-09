@@ -1,11 +1,29 @@
 import os
 from pathlib import Path
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "unsafe-local-only")
+ENVIRONMENT = os.getenv("MORITON_ENVIRONMENT", "local").lower()
+IS_DEPLOYED_ENVIRONMENT = ENVIRONMENT in {"dev", "development", "test", "uat", "nonproduction", "production"}
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "unsafe-local-only" if not IS_DEPLOYED_ENVIRONMENT else "")
 DEBUG = os.getenv("DJANGO_DEBUG", "0") == "1"
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "clinical"]
+ALLOWED_HOSTS = [host.strip() for host in os.getenv(
+    "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,clinical"
+).split(",") if host.strip()]
+if IS_DEPLOYED_ENVIRONMENT:
+    if not SECRET_KEY or SECRET_KEY == "unsafe-local-only":
+        raise ImproperlyConfigured("DJANGO_SECRET_KEY must be provided from the approved secret store")
+    if DEBUG:
+        raise ImproperlyConfigured("DJANGO_DEBUG must be disabled in deployed environments")
+    if not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS:
+        raise ImproperlyConfigured("DJANGO_ALLOWED_HOSTS must contain explicit hostnames in deployed environments")
+    if not os.getenv("DATABASE_URL"):
+        raise ImproperlyConfigured("DATABASE_URL must be provided in deployed environments")
+    if os.getenv("MORITON_LOCAL_AUTH_ENABLED", "0") == "1":
+        raise ImproperlyConfigured("Local mock authentication cannot be enabled in deployed environments")
+    if os.getenv("LOCAL_CALL24_BRIDGE_ENABLED", "0") == "1":
+        raise ImproperlyConfigured("The local Call24 bridge cannot be enabled in deployed environments")
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "django.contrib.sessions", "rest_framework", "registry"]
@@ -18,7 +36,10 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "registry.identity.ScopeMiddleware",
 ]
-DATABASES = {"default": dj_database_url.parse(os.getenv("DATABASE_URL", "postgresql://clinical:clinical@localhost:5432/clinical_db"), conn_max_age=60, conn_health_checks=True)}
+DATABASES = {"default": dj_database_url.parse(os.getenv(
+    "DATABASE_URL",
+    "postgresql://clinical:clinical@localhost:5432/clinical_db" if not IS_DEPLOYED_ENVIRONMENT else "",
+), conn_max_age=60, conn_health_checks=True)}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 TIME_ZONE = "UTC"

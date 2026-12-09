@@ -1,0 +1,56 @@
+{
+  "Comment": "Start Non-Production RDS, verify it, then start the Clinical ECS service.",
+  "TimeoutSeconds": 3600,
+  "StartAt": "DescribeDatabase",
+  "States": {
+    "DescribeDatabase": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:rds:describeDBInstances",
+      "Parameters": {"DbInstanceIdentifier": "${db_identifier}"},
+      "ResultPath": "$.database",
+      "Next": "DatabaseStatus?"
+    },
+    "DatabaseStatus?": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.database.DBInstances[0].DBInstanceStatus", "StringEquals": "available", "Next": "StartClinicalService"},
+        {"Variable": "$.database.DBInstances[0].DBInstanceStatus", "StringEquals": "stopped", "Next": "StartDatabase"}
+      ],
+      "Default": "WaitForDatabase"
+    },
+    "StartDatabase": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:rds:startDBInstance",
+      "Parameters": {"DbInstanceIdentifier": "${db_identifier}"},
+      "ResultPath": "$.startDatabase",
+      "Next": "WaitForDatabase"
+    },
+    "WaitForDatabase": {"Type": "Wait", "Seconds": 30, "Next": "DescribeDatabase"},
+    "StartClinicalService": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ecs:updateService",
+      "Parameters": {"Cluster": "${cluster_arn}", "Service": "${service_name}", "DesiredCount": 1},
+      "ResultPath": "$.updateService",
+      "Next": "WaitForService"
+    },
+    "WaitForService": {"Type": "Wait", "Seconds": 20, "Next": "DescribeService"},
+    "DescribeService": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ecs:describeServices",
+      "Parameters": {"Cluster": "${cluster_arn}", "Services": ["${service_name}"]},
+      "ResultPath": "$.service",
+      "Next": "ClinicalServiceHealthy?"
+    },
+    "ClinicalServiceHealthy?": {
+      "Type": "Choice",
+      "Choices": [{"And": [
+        {"Variable": "$.service.Services[0].runningCount", "NumericGreaterThanEquals": 1},
+        {"Variable": "$.service.Services[0].pendingCount", "NumericEquals": 0},
+        {"Variable": "$.service.Services[0].desiredCount", "NumericEquals": 1},
+        {"Variable": "$.service.Services[0].deployments[0].rolloutState", "StringEquals": "COMPLETED"}
+      ], "Next": "StartComplete"}],
+      "Default": "WaitForService"
+    },
+    "StartComplete": {"Type": "Succeed"}
+  }
+}

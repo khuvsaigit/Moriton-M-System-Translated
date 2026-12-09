@@ -1,8 +1,84 @@
 {
+  "schema_version": 2,
   "approval_status": "PENDING",
   "approved_by": null,
   "approved_at": null,
-  "allowed_resource_types": [],
-  "max_resource_changes": {},
-  "note": "Replace only after client signs the exact AWS resource types and ceilings."
+  "approval_reference": null,
+  "regions": {
+    "approved": ["ap-northeast-2"],
+    "exceptions": [
+      {
+        "region": "us-east-1",
+        "resource_types": ["aws_acm_certificate"],
+        "purpose": "CloudFront viewer certificate only"
+      }
+    ]
+  },
+  "environments": {
+    "nonproduction": {
+      "allowed_resource_types": [],
+      "max_resources": {},
+      "max_resource_changes": {}
+    },
+    "production": {
+      "allowed_resource_types": [],
+      "max_resources": {},
+      "max_resource_changes": {}
+    }
+  },
+  "proposed_nonproduction_clinical_first_slice": {
+    "scope": [
+      "KMS encryption key",
+      "private Non-Production VPC and subnets",
+      "Single-AZ encrypted private PostgreSQL RDS",
+      "Clinical ECR repository and CodeBuild project",
+      "Clinical ECS/Fargate service, initially desired count zero",
+      "CloudWatch Clinical log group",
+      "Non-Production RDS/ECS start-stop workflow"
+    ],
+    "resource_limits_require_client_signoff": true,
+    "note": "Proposal only. Counts and resource types are not approved until an authorized Moriton owner signs them."
+  },
+  "destructive_change_policy": {
+    "default": "DENY",
+    "approved_changes": []
+  },
+  "property_policy": {
+    "required_tags": ["Environment", "Project", "Service", "Owner", "CostCenter", "ManagedBy"],
+    "tag_exempt_resource_types": [
+      "aws_acm_certificate_validation",
+      "aws_cloudwatch_event_target",
+      "aws_cognito_user_pool_client",
+      "aws_codebuild_webhook",
+      "aws_iam_role_policy_attachment",
+      "aws_iam_role_policy",
+      "aws_kms_alias",
+      "aws_lb_listener",
+      "aws_s3_bucket_policy",
+      "aws_s3_bucket_public_access_block",
+      "aws_s3_bucket_server_side_encryption_configuration",
+      "aws_s3_bucket_versioning",
+      "aws_s3_bucket_lifecycle_configuration",
+      "aws_sns_topic_policy",
+      "aws_sns_topic_subscription",
+      "aws_backup_selection",
+      "aws_route53_record",
+      "aws_route",
+      "aws_route_table_association",
+      "aws_scheduler_schedule",
+      "aws_vpc_endpoint_route_table_association",
+      "aws_wafv2_web_acl_association"
+    ],
+    "clinical_security_group_suffixes": ["-clinical"],
+    "production_deletion_protection": true,
+    "rds_public_access": false,
+    "rds_storage_encryption": true,
+    "rds_private_subnets_required": true,
+    "s3_public_access_block_required": true,
+    "s3_encryption_required": true,
+    "s3_versioning_required": true,
+    "postgresql_ingress_source": "approved-clinical-ecs-security-group",
+    "unrestricted_admin_or_database_ingress": "DENY"
+  },
+  "approval_instructions": "Before use, Moriton must set approval_status=APPROVED, approved_by, approved_at, and approval_reference; then populate allowed_resource_types, max_resources, and max_resource_changes separately for each environment. Keep this file PENDING until those values are signed."
 }

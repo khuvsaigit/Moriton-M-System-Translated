@@ -1,0 +1,27 @@
+version: 0.2
+
+env:
+  variables:
+    AWS_DEFAULT_REGION: ap-northeast-2
+    ECR_REPOSITORY: moriton-nonprod-clinical
+
+phases:
+  pre_build:
+    commands:
+      - test -n "$CODEBUILD_RESOLVED_SOURCE_VERSION" || { echo "No resolved Git source revision"; exit 1; }
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text); aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
+  build:
+    commands:
+      - |
+        set -eu
+        ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+        REPOSITORY_URI="$ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$ECR_REPOSITORY"
+        if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$CODEBUILD_RESOLVED_SOURCE_VERSION" >/dev/null 2>&1; then
+          echo "Immutable image tag already exists; preserving the published image."
+        else
+          docker build --pull -f backend/services/clinical/Dockerfile -t "$REPOSITORY_URI:$CODEBUILD_RESOLVED_SOURCE_VERSION" backend/services/clinical
+          docker push "$REPOSITORY_URI:$CODEBUILD_RESOLVED_SOURCE_VERSION"
+        fi
+  post_build:
+    commands:
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text); REPOSITORY_URI="$ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$ECR_REPOSITORY"; IMAGE_DIGEST=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$CODEBUILD_RESOLVED_SOURCE_VERSION" --query 'imageDetails[0].imageDigest' --output text); printf 'Published image=%s:%s digest=%s source_commit=%s\n' "$REPOSITORY_URI" "$CODEBUILD_RESOLVED_SOURCE_VERSION" "$IMAGE_DIGEST" "$CODEBUILD_RESOLVED_SOURCE_VERSION"

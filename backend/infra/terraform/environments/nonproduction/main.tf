@@ -130,6 +130,7 @@ module "clinical_schedule" {
   service_arn = module.clinical_service[0].service_arn
   start_schedule_expression = try(var.clinical_service.schedule.start_schedule_expression, "")
   daily_stop_schedule_expression = try(var.clinical_service.schedule.daily_stop_schedule_expression, "")
+  schedule_timezone = try(var.clinical_service.schedule.schedule_timezone, "")
   manual_override_role_arns = try(var.clinical_service.schedule.manual_override_role_arns, [])
   alert_email_addresses = try(var.clinical_service.schedule.alert_email_addresses, [])
   tags = local.common_tags

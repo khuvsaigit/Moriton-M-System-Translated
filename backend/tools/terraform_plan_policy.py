@@ -59,9 +59,13 @@ def _check_legacy_plan(plan: dict[str, Any], manifest: dict[str, Any]) -> list[s
     return [f"{kind}: {count}/{ceilings[kind]} changes" for kind, count in sorted(counts.items())]
 
 
-def _check_region(plan: dict[str, Any], manifest: dict[str, Any]) -> None:
+def _check_region(plan: dict[str, Any], manifest: dict[str, Any], environment: str) -> None:
     region_policy = manifest.get("regions") or {}
-    approved = set(region_policy.get("approved", []))
+    environment_policy = (manifest.get("environments") or {}).get(environment) or {}
+    environment_regions = environment_policy.get("allowed_regions")
+    approved = set(environment_regions if environment_regions is not None else region_policy.get("approved", []))
+    if not approved:
+        raise PolicyError(f"{environment}: no approved AWS Regions are configured")
     exceptions = {
         entry.get("region"): set(entry.get("resource_types", []))
         for entry in region_policy.get("exceptions", [])
@@ -316,7 +320,7 @@ def check_plan(plan: dict[str, Any], manifest: dict[str, Any], environment: str 
     if not isinstance(ceilings, dict):
         raise PolicyError(f"{environment}: approved max_resources object is required")
 
-    _check_region(plan, manifest)
+    _check_region(plan, manifest, environment)
     changes = plan.get("resource_changes")
     if not isinstance(changes, list):
         raise PolicyError("Terraform plan is missing resource_changes")

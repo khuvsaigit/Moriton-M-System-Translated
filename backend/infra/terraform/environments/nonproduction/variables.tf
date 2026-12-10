@@ -9,10 +9,11 @@ variable "aws_account_id" {
 variable "aws_region" {
   type        = string
   description = "Approved primary Region."
-  default     = "ap-northeast-2"
+  default     = "ap-southeast-2"
+  description = "Temporary UAT Region is Sydney; switch to Seoul only after the account and client-approved deployment boundary are ready."
   validation {
-    condition     = var.aws_region == "ap-northeast-2"
-    error_message = "The Moriton Non-Production environment is approved for ap-northeast-2 only."
+    condition     = contains(["ap-southeast-2", "ap-northeast-2"], var.aws_region)
+    error_message = "Use the temporary UAT Region ap-southeast-2 or the separately approved target ap-northeast-2."
   }
 }
 variable "resource_owner" { type = string }
@@ -24,7 +25,7 @@ variable "availability_zones" {
   type = list(string)
   validation {
     condition     = length(var.availability_zones) >= 2 && length(distinct(var.availability_zones)) == length(var.availability_zones)
-    error_message = "Provide at least two distinct Seoul Availability Zones approved by Moriton."
+    error_message = "Provide at least two distinct Availability Zones in the selected, client-approved Region."
   }
 }
 variable "app_subnet_cidrs" { type = list(string) }
@@ -88,6 +89,7 @@ variable "clinical_service" {
     schedule = optional(object({
       start_schedule_expression       = string
       daily_stop_schedule_expression  = string
+      schedule_timezone               = string
       manual_override_role_arns       = list(string)
       alert_email_addresses           = list(string)
     }))
@@ -106,6 +108,7 @@ variable "clinical_service" {
       (var.clinical_service.schedule == null || (
         length(var.clinical_service.schedule.start_schedule_expression) > 0 &&
         length(var.clinical_service.schedule.daily_stop_schedule_expression) > 0 &&
+        length(var.clinical_service.schedule.schedule_timezone) > 0 &&
         length(var.clinical_service.schedule.manual_override_role_arns) > 0 &&
         length(var.clinical_service.schedule.alert_email_addresses) > 0
       ))

@@ -5,7 +5,8 @@
   "approved_at": null,
   "approval_reference": null,
   "regions": {
-    "approved": ["ap-northeast-2"],
+    "approved": ["ap-southeast-2", "ap-northeast-2"],
+    "region_policy_note": "Sydney ap-southeast-2 is proposed for temporary UAT; Seoul ap-northeast-2 remains the intended target. Keep this manifest PENDING until Moriton approves the UAT Region and per-environment boundaries.",
     "exceptions": [
       {
         "region": "us-east-1",
@@ -16,11 +17,13 @@
   },
   "environments": {
     "nonproduction": {
+      "allowed_regions": ["ap-southeast-2"],
       "allowed_resource_types": [],
       "max_resources": {},
       "max_resource_changes": {}
     },
     "production": {
+      "allowed_regions": ["ap-northeast-2"],
       "allowed_resource_types": [],
       "max_resources": {},
       "max_resource_changes": {}

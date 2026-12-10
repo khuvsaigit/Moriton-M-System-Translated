@@ -5,6 +5,7 @@ variable "service_name" { type = string }
 variable "service_arn" { type = string }
 variable "start_schedule_expression" { type = string }
 variable "daily_stop_schedule_expression" { type = string }
+variable "schedule_timezone" { type = string }
 variable "manual_override_role_arns" { type = list(string) }
 variable "alert_email_addresses" {
   type    = list(string)
@@ -105,7 +106,7 @@ resource "aws_iam_role_policy" "scheduler" {
 resource "aws_scheduler_schedule" "start" {
   name                         = "${var.name_prefix}-weekday-start"
   schedule_expression          = var.start_schedule_expression
-  schedule_expression_timezone = "Asia/Seoul"
+  schedule_expression_timezone = var.schedule_timezone
   flexible_time_window { mode = "OFF" }
   target {
     arn      = aws_sfn_state_machine.start.arn
@@ -116,7 +117,7 @@ resource "aws_scheduler_schedule" "start" {
 resource "aws_scheduler_schedule" "stop" {
   name                         = "${var.name_prefix}-daily-stop-check"
   schedule_expression          = var.daily_stop_schedule_expression
-  schedule_expression_timezone = "Asia/Seoul"
+  schedule_expression_timezone = var.schedule_timezone
   flexible_time_window { mode = "OFF" }
   target {
     arn      = aws_sfn_state_machine.stop.arn

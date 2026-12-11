@@ -24,12 +24,11 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
 
-<!-- ============================================================
-     FIREBASE — өгөгдлийн синк (Firestore real-time)
-     ⚠️ Доорх firebaseConfig-ийг ӨӨРИЙН project-ийн утгаар СОЛИНО.
-        Firebase Console → Project settings → Your apps → Web app
-     ============================================================ -->
-<script type="module" src="firebase.js?v=20261127-r8-p1-pharmacy"></script>
+<!-- Shared UAT has a deployment-provided Cognito config and never loads Firebase. -->
+<script src="uat-config.js?v=uat1"></script>
+<script type="module">
+  if (!window.MORITON_UAT_CONFIG) import('./firebase.js?v=20261127-r8-p1-pharmacy');
+</script>
 
 <link rel="stylesheet" href="style.css?v=20261127-r8-p1-pharmacy">
 <link rel="stylesheet" href="backend-workbench.css?v=20261127-r8-p1-pharmacy">
@@ -2077,10 +2076,15 @@
 <script src="pharmacy.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="timesheet.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="dailyreport.js?v=20261127-r8-p1-pharmacy"></script>
-<script src="dashboard-backend-demo.js?v=20261127-r8-p1-pharmacy"></script>
+<script>
+  if (!window.MORITON_UAT_CONFIG) document.write('<script src="dashboard-backend-demo.js?v=20261127-r8-p1-pharmacy"><\/script>');
+</script>
 <script type="module" src="p1-ui.mjs?v=20261127-r8-p1-pharmacy"></script>
+<script type="module" src="uat-auth.mjs?v=uat1"></script>
 
 <!-- PWA: service worker бүртгэх, автомат шинэчлэлт, суулгах товч -->
-<script src="pwa.js?v=20261127-r8-p1-pharmacy"></script>
+<script>
+  if (!window.MORITON_UAT_CONFIG) document.write('<script src="pwa.js?v=20261127-r8-p1-pharmacy"><\/script>');
+</script>
 </body>
 </html>

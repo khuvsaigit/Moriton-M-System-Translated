@@ -54,6 +54,36 @@ export function createClient(base, fetcher = globalThis.fetch) {
   };
 }
 
+/** Create the shared-UAT API client. The API is same-origin behind the approved
+ * CloudFront/API routing, and the bearer token is kept in the auth module's
+ * memory. This deliberately does not use cookies or the local dev-session API.
+ */
+export function createUatClient(getAccessToken, fetcher = globalThis.fetch) {
+  if (typeof getAccessToken !== 'function') throw new TypeError('A UAT access-token provider is required.');
+  return {
+    async request(path, { method = 'GET', body } = {}) {
+      if (!path.startsWith('/api/v1/') || path.includes('://')) throw new Error('Invalid API path.');
+      const token = await getAccessToken();
+      if (!token) throw new Error('Sign in to the Moriton UAT environment and try again.');
+      const headers = { Accept: 'application/json', Authorization: `Bearer ${token}` };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const response = await fetcher(path, { method, headers,
+        body: body === undefined ? undefined : JSON.stringify(body), credentials: 'omit',
+        cache: 'no-store', redirect: 'error' });
+      let data = null;
+      if (response.status !== 204) {
+        const payload = await response.text();
+        if (payload) { try { data = JSON.parse(payload); } catch { throw new Error(`Clinical API returned non-JSON (HTTP ${response.status}).`); } }
+      }
+      if (!response.ok) {
+        const error = new Error(data?.error?.message || data?.detail || `Clinical API request failed (HTTP ${response.status}).`);
+        error.status = response.status; error.payload = data; throw error;
+      }
+      return data;
+    },
+  };
+}
+
 if (typeof document !== 'undefined') initialize();
 
 function initialize() {
@@ -571,12 +601,20 @@ function initialize() {
     if (page === 'exam' && can('clinical_note.draft.write') && can('visit.read')) run(loadClinicalDrafts);
   };
   function form(id, handler) { $(id).addEventListener('submit', (event) => { event.preventDefault(); run(async () => { const submit = $(id).querySelector('button'); submit.disabled = true; try { await handler(values($(id))); } finally { submit.disabled = false; } }); }); }
-  $('p1-connect').addEventListener('click', () => run(async () => {
-    clearSession(); client = createClient($('p1-api-base').value.trim());
-    const csrf = await client.request('/api/v1/dev/csrf'); client.setCsrf(csrf.csrf_token);
-    await client.request('/api/v1/dev/session', { method: 'POST', body: {} });
-    session = await client.request('/api/v1/session');
-    if (!session.local_prototype) throw new Error('This workbench requires an opted-in local development session.');
+  async function connectSession() {
+    clearSession();
+    const uatAuth = window.moritonUatAuth;
+    if (uatAuth) {
+      client = createUatClient(() => uatAuth.getAccessToken());
+      session = await client.request('/api/v1/session');
+      if (session.local_prototype) throw new Error('Local prototype sessions are not permitted in shared UAT.');
+    } else {
+      client = createClient($('p1-api-base').value.trim());
+      const csrf = await client.request('/api/v1/dev/csrf'); client.setCsrf(csrf.csrf_token);
+      await client.request('/api/v1/dev/session', { method: 'POST', body: {} });
+      session = await client.request('/api/v1/session');
+      if (!session.local_prototype) throw new Error('This workbench requires an opted-in local development session.');
+    }
     window.p1ClinicalApi = {
       get connected() { return Boolean(client && session); },
       can,
@@ -585,7 +623,7 @@ function initialize() {
       registerIntake(payload) { return client.request('/api/v1/registration-intakes', { method: 'POST', body: payload }); },
       listHorses() { return client.request('/api/v1/horses?limit=100'); },
     };
-    $('p1-identity').textContent = `Actor ${session.actor_id} · branch ${session.branch_id} · expires ${session.expires_at}`;
+    $('p1-identity').textContent = `${uatAuth ? 'UAT identity' : 'Local actor'} ${session.actor_id} · branch ${session.branch_id} · expires ${session.expires_at}`;
     $('p1-api-state').textContent = 'Connected · server permissions';
     $('p1-logout').disabled = false; $('p1-connect').disabled = true; configureMenus();
     await loadBranch(); window.p1OriginalRegistrationReady?.();
@@ -594,9 +632,16 @@ function initialize() {
     if (can('visit.read')) await loadVisits();
     if (can('clinical_note.draft.write') && can('visit.read')) await loadClinicalDrafts();
     if (document.querySelector('.page.active')?.id === 'page-pharmacy') await loadP1Pharmacy();
+    if (uatAuth && typeof window.nav === 'function') window.nav('leads');
     message('P1 API session connected. API access is controlled by server permissions.');
+  }
+  $('p1-connect').addEventListener('click', () => run(connectSession));
+  window.addEventListener('moriton-uat-authenticated', () => run(connectSession));
+  $('p1-logout').addEventListener('click', () => run(async () => {
+    if (window.moritonUatAuth) { clearSession(); await window.moritonUatAuth.signOut(); }
+    else await window.p1Disconnect();
+    message('Signed out.');
   }));
-  $('p1-logout').addEventListener('click', () => run(async () => { await window.p1Disconnect(); message('Signed out.'); }));
   form('branch-form', async (body) => { await client.request('/api/v1/branches/current', { method: profile ? 'PATCH' : 'POST', body: { ...body, ...(profile ? { expected_version: profile.version } : {}) } }); await loadBranch(); message('Current-branch profile saved.'); });
   form('window-form', loadSchedule);
   form('resource-form', async (body) => { await client.request('/api/v1/dev/scheduling-resources', { method: 'POST', body: { ...body, resource_type: 'room' } }); await loadSchedule(); message('Synthetic local room created.'); });

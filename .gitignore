@@ -1,5 +1,6 @@
 # Python backend local environment and generated files
 backend/.env
+uat-config.js
 backend/.venv/
 __pycache__/
 *.py[cod]

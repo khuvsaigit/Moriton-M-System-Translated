@@ -13,6 +13,7 @@ from registry.api import (
     PrescriptionVerifyView,
     ReceptionTaskActionView,
     ReceptionTaskListCreateView,
+    ReceptionTaskMatchesView,
     ReadyView,
     VisitArrivalView,
     VisitAssignmentView,
@@ -23,8 +24,9 @@ from registry.api import (
 from registry.dev_auth import LocalCsrfView, LocalDemoScheduleResourceView, LocalMockSessionView
 from registry.internal_events import LocalCall24EventView
 from registry.release_api import (
-    AuditListView, ContactListView, CurrentBranchView, CurrentSessionView, RegistrationIntakeCreateView,
-    HorsePartiesView, RosterEntryCreateView, RosterPractitionerCreateView, RosterReadView,
+    AuditListView, ContactListView, CurrentBranchView, CurrentSessionView, LeadAssigneeListView, RegistrationIntakeCreateView,
+    HorsePartiesView, LeadActivityListCreateView, LeadIntakeLinkView, LeadListCreateView,
+    LeadUpdateView, RosterEntryCreateView, RosterPractitionerCreateView, RosterReadView,
 )
 from registry.screening_api import ScreeningAnswerCreateView, ScreeningFormListView, ScreeningReviewQueueView
 
@@ -45,7 +47,13 @@ urlpatterns = [
     path("api/v1/health/ready", ReadyView.as_view()),
     path("api/v1/horses", HorseListCreateView.as_view()),
     path("api/v1/reception/tasks", ReceptionTaskListCreateView.as_view()),
+    path("api/v1/reception/tasks/<uuid:task_id>/matches", ReceptionTaskMatchesView.as_view()),
     path("api/v1/reception/tasks/<uuid:task_id>/actions", ReceptionTaskActionView.as_view()),
+    path("api/v1/leads", LeadListCreateView.as_view()),
+    path("api/v1/leads/assignees", LeadAssigneeListView.as_view()),
+    path("api/v1/leads/<uuid:lead_id>", LeadUpdateView.as_view()),
+    path("api/v1/leads/<uuid:lead_id>/intakes", LeadIntakeLinkView.as_view()),
+    path("api/v1/leads/<uuid:lead_id>/activities", LeadActivityListCreateView.as_view()),
     path("api/v1/visits", VisitListCreateView.as_view()),
     path("api/v1/appointments", AppointmentRequestView.as_view()),
     path("api/v1/appointments/<uuid:appointment_id>/actions", AppointmentActionView.as_view()),

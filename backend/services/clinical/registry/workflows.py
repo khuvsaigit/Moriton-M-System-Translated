@@ -380,12 +380,15 @@ def transition_reception_task(*, task_id: UUID, organization_id: UUID, branch_id
 
 
 def create_manual_reception_task(*, organization_id: UUID, branch_id: UUID, actor_id: UUID,
-                                customer_name: str = "", phone: str = "", summary: str = "") -> ReceptionTask:
+                                customer_name: str = "", phone: str = "", summary: str = "",
+                                source: str = "manual", intake_details: dict | None = None) -> ReceptionTask:
+    if source not in {"manual", "call24_operator"}:
+        raise ValueError("unsupported manual reception source")
     with scoped_atomic(organization_id, branch_id):
         task = ReceptionTask.objects.create(
             organization_id=organization_id, branch_id=branch_id, created_by=actor_id,
-            source="manual", customer_name=customer_name.strip()[:200],
-            phone=phone.strip()[:32], summary=summary.strip(),
+            source=source, customer_name=customer_name.strip()[:200],
+            phone=phone.strip()[:32], summary=summary.strip(), intake_details=intake_details or {},
         )
         ReceptionTaskHistory.objects.create(
             organization_id=organization_id, branch_id=branch_id,
@@ -394,7 +397,7 @@ def create_manual_reception_task(*, organization_id: UUID, branch_id: UUID, acto
         AuditEvent.objects.create(
             organization_id=organization_id, branch_id=branch_id, actor_id=actor_id,
             action="reception.manual_created", aggregate_type="reception_task", aggregate_id=task.id,
-            aggregate_version=task.version, correlation_id=uuid4(), details={},
+            aggregate_version=task.version, correlation_id=uuid4(), details={"source": source},
         )
         append_clinical_event(organization_id=organization_id, branch_id=branch_id,
                               actor_id=actor_id, message_type="clinical.reception.created.v1",

@@ -211,8 +211,105 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/AppointmentRequest'}
       responses:
-        '201': {description: Requested slot; no clinical arrival or clearance implied}
+        '201': {description: Requested slot, optionally linked to a lead; no clinical arrival or clearance implied}
         '409': {description: Resource conflict or invalid appointment window}
+  /leads:
+    get:
+      operationId: listLeads
+      security: [{sessionAuth: []}]
+      parameters:
+        - {in: query, name: status, schema: {type: string}}
+        - {in: query, name: q, schema: {type: string, maxLength: 120}}
+      responses: {'200': {description: Up to 100 branch-scoped customer journeys; proposed lifecycle rules remain subject to client confirmation; lead.read required}}
+    post:
+      operationId: createLead
+      security: [{sessionAuth: []}]
+      description: Creates a lead separately from an intake or appointment. A reception_task_id may link one reviewed intake; repeated calls can be linked later. No customer or horse is automatically matched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contact_name: {type: string, maxLength: 200}
+                phone: {type: string, maxLength: 32}
+                source: {type: string, maxLength: 32}
+                request_type: {type: string, enum: [UNCLASSIFIED, GENERAL_ENQUIRY, PRICE_ENQUIRY, ROUTINE_APPOINTMENT, WALK_IN, EMERGENCY, FIELD_VISIT, INPATIENT, SURGERY_SPECIALIST]}
+                requested_service: {type: string, maxLength: 160}
+                summary: {type: string, maxLength: 4000}
+                requested_at: {type: string, format: date-time}
+                horse_id: {type: string, format: uuid}
+                reception_task_id: {type: string, format: uuid}
+      responses: {'201': {description: Lead created with append-only timeline and audit event}, '403': {description: lead.create or linked-record read permission required}, '404': {description: Linked record not found in branch}}
+  /leads/assignees:
+    get:
+      operationId: listLeadAssignees
+      security: [{sessionAuth: []}]
+      responses: {'200': {description: Active same-branch users with lead.read; lead.assign required}}
+  /leads/{lead_id}:
+    patch:
+      operationId: updateLead
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: lead_id, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer, minimum: 1}
+                status: {type: string}
+                request_type: {type: string, enum: [UNCLASSIFIED, GENERAL_ENQUIRY, PRICE_ENQUIRY, ROUTINE_APPOINTMENT, WALK_IN, EMERGENCY, FIELD_VISIT, INPATIENT, SURGERY_SPECIALIST]}
+                assigned_to: {type: [string, 'null'], format: uuid, description: Requires lead.assign; target must be active in this branch and have lead.read}
+                contact_name: {type: string, maxLength: 200}
+                phone: {type: string, maxLength: 32}
+                requested_service: {type: string, maxLength: 160}
+                summary: {type: string, maxLength: 4000}
+                closure_reason: {type: string, maxLength: 240}
+                horse_id: {type: [string, 'null'], format: uuid}
+      description: Closing a lead requires closure_reason. Appointment and visit derived statuses are not directly editable.
+      responses: {'200': {description: Updated lead; status changes and assignment are appended to history}, '403': {description: lead.update and, when assigning, lead.assign required}, '404': {description: Lead or horse not found in branch}, '409': {description: Version conflict}}
+  /leads/{lead_id}/intakes:
+    post:
+      operationId: linkReceptionIntakeToLead
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: lead_id, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reception_task_id]
+              properties: {reception_task_id: {type: string, format: uuid}}
+      responses: {'200': {description: Intake linked to a lead with timeline and audit history}, '403': {description: lead.update and reception.read required}, '404': {description: Lead or intake not found in branch}}
+  /leads/{lead_id}/activities:
+    get:
+      operationId: listLeadTimeline
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: lead_id, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: Append-only lead timeline; lead.read required}, '404': {description: Lead not found in branch}}
+    post:
+      operationId: recordLeadContactAttempt
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: lead_id, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, outcome]
+              properties:
+                channel: {type: string, enum: [phone, messenger, sms, email, in_person, other]}
+                outcome: {type: string, maxLength: 80}
+                notes: {type: string, maxLength: 4000}
+                next_action: {type: string, maxLength: 240}
+                next_contact_at: {type: string, format: date-time}
+      responses: {'201': {description: Contact attempt appended to timeline and audit history}, '403': {description: lead.activity.create and lead.read required}, '404': {description: Lead not found in branch}}
   /horses:
     get:
       operationId: searchHorses
@@ -247,12 +344,13 @@ paths:
     post:
       operationId: createReceptionTask
       security: [{sessionAuth: []}]
+      description: Manual reception tasks require reception.create. Call24 operator-entered intake records require call24.intake.create and do not provide direct Messenger or provider-file ingestion.
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ReceptionCreate'}
-      responses: {'201': {description: Reception task created}, '400': {description: Validation error}}
+      responses: {'201': {description: Reception task created as a separate intake with submission actor/time and audit history}, '400': {description: Validation error}, '403': {description: Permission denied}}
   /reception/tasks/{task_id}/actions:
     post:
       operationId: transitionReceptionTask
@@ -265,6 +363,13 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ReceptionAction'}
       responses: {'200': {description: Updated reception task}, '403': {description: Permission denied}, '404': {description: Task not found}, '409': {description: Version or state conflict}}
+  /reception/tasks/{task_id}/matches:
+    get:
+      operationId: suggestReceptionMatches
+      security: [{sessionAuth: []}]
+      parameters:
+        - {in: path, name: task_id, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {description: Branch-scoped possible match hints; no linking or merge occurs; reception.read required}, '404': {description: Intake not found in active branch}}
   /visits:
     get:
       operationId: listVisits
@@ -463,9 +568,20 @@ components:
     ReceptionCreate:
       type: object
       properties:
+        source: {type: string, enum: [manual, call24_operator]}
         customer_name: {type: string}
         phone: {type: string}
         summary: {type: string}
+        intake_details:
+          type: object
+          properties:
+            branch_hint: {type: string, maxLength: 120}
+            province: {type: string, maxLength: 120}
+            district: {type: string, maxLength: 120}
+            preferred_at_local: {type: string, maxLength: 40, description: Local time as stated; no timezone conversion is made until the branch timezone is approved}
+            requested_service: {type: string, maxLength: 160}
+            horse_reference: {type: string, maxLength: 240}
+            call_occurred_at_local: {type: string, maxLength: 40, description: Local time as stated; timezone remains unconfirmed}
     ReceptionAction:
       type: object
       required: [action, expected_version]
@@ -559,6 +675,7 @@ components:
       required: [horse_id, starts_at, ends_at]
       properties:
         horse_id: {type: string, format: uuid}
+        lead_id: {type: string, format: uuid, description: Optional branch-scoped lead reference; lead.read is also required}
         practitioner_id: {type: [string, 'null'], format: uuid}
         resource_id: {type: [string, 'null'], format: uuid}
         starts_at: {type: string, format: date-time}

@@ -4,6 +4,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from django.db import connection
+from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -13,7 +14,7 @@ from rest_framework.views import APIView
 
 from .errors import api_error
 from .models import (
-    Appointment, ClinicalNote, Horse, PhysicalMedicationIssue, Practitioner, Prescription,
+    Appointment, ClinicalNote, Contact, Horse, HorseIdentifier, Lead, PhysicalMedicationIssue, Practitioner, Prescription,
     PrescriptionLine, ReceptionTask, ScheduleResource, Visit,
 )
 from .pharmacy import (
@@ -77,10 +78,13 @@ def _horse_json(horse: Horse, reasons: list[str] | None = None) -> dict:
 def _task_json(task: ReceptionTask) -> dict:
     return {"id": str(task.id), "source": task.source, "source_request_id": task.source_request_id,
             "status": task.status, "customer_name": task.customer_name, "phone": task.phone,
-            "summary": task.summary, "identity_status": task.identity_status,
+            "summary": task.summary, "intake_details": task.intake_details,
+            "identity_status": task.identity_status,
             "source_aggregate_version": task.source_aggregate_version,
+            "created_at": task.created_at.isoformat(), "created_by": str(task.created_by),
             "assigned_to": str(task.assigned_to) if task.assigned_to else None,
             "horse_id": str(task.linked_horse_id) if task.linked_horse_id else None,
+            "lead_id": str(task.lead_id) if task.lead_id else None,
             "visit_id": str(task.visit_id) if task.visit_id else None,
             "requested_at": task.requested_at.isoformat() if task.requested_at else None,
             "version": task.version}
@@ -262,6 +266,7 @@ class ChargeSourceCreateView(APIView):
 
 def _appointment_json(appointment: Appointment) -> dict:
     return {"id": str(appointment.id), "horse_id": str(appointment.horse_id),
+            "lead_id": str(appointment.lead_id) if appointment.lead_id else None,
             "visit_id": str(appointment.visit_id) if appointment.visit_id else None,
             "status": appointment.status, "starts_at": appointment.starts_at.isoformat(),
             "practitioner_id": str(appointment.practitioner_id) if appointment.practitioner_id else None,
@@ -325,6 +330,10 @@ class AppointmentRequestView(APIView):
 
     def post(self, request):
         scope = _scope(request, "appointment.request")
+        if request.data.get("lead_id"):
+            linked_scope = _scope(request, "lead.read")
+            if (linked_scope.organization_id, linked_scope.branch_id) != (scope.organization_id, scope.branch_id):
+                raise PermissionDenied("Lead and appointment must use the same authorized branch.")
         starts_at = parse_datetime(str(request.data.get("starts_at", "")))
         ends_at = parse_datetime(str(request.data.get("ends_at", "")))
         if starts_at is None or ends_at is None:
@@ -340,9 +349,10 @@ class AppointmentRequestView(APIView):
                 starts_at=starts_at, ends_at=ends_at,
                 practitioner_id=_uuid(request.data["practitioner_id"], "practitioner_id") if request.data.get("practitioner_id") else None,
                 resource_id=_uuid(request.data["resource_id"], "resource_id") if request.data.get("resource_id") else None,
+                lead_id=_uuid(request.data["lead_id"], "lead_id") if request.data.get("lead_id") else None,
             )
-        except (Horse.DoesNotExist, Practitioner.DoesNotExist, ScheduleResource.DoesNotExist) as exc:
-            raise NotFound("Horse, practitioner or resource not found in this organization and branch.") from exc
+        except (Horse.DoesNotExist, Lead.DoesNotExist, Practitioner.DoesNotExist, ScheduleResource.DoesNotExist) as exc:
+            raise NotFound("Horse, lead, practitioner or resource not found in this organization and branch.") from exc
         except ValueError as exc:
             return api_error(request, code="appointment_conflict", message=str(exc), status_code=409)
         return Response(_appointment_json(appointment), status=status.HTTP_201_CREATED)
@@ -425,20 +435,112 @@ class ReceptionTaskListCreateView(APIView):
         with scoped_atomic(scope.organization_id, scope.branch_id):
             tasks = ReceptionTask.objects.filter(
                 organization_id=scope.organization_id, branch_id=scope.branch_id,
-            ).order_by("-created_at")[:100]
+            )
+            query = request.query_params.get("q", "").strip()[:120]
+            status_filter = request.query_params.get("status", "").strip()
+            source_filter = request.query_params.get("source", "").strip()
+            if query:
+                from django.db.models import Q
+                tasks = tasks.filter(Q(customer_name__icontains=query) | Q(phone__icontains=query) | Q(summary__icontains=query))
+            if status_filter:
+                tasks = tasks.filter(status=status_filter)
+            if source_filter:
+                tasks = tasks.filter(source=source_filter[:32])
+            tasks = tasks.order_by("-created_at")[:100]
             items = [_task_json(task) for task in tasks]
         return Response({"items": items, "next": None})
 
     def post(self, request):
-        scope = _scope(request, "reception.create")
         data = request.data
+        source = str(data.get("source", "manual")).strip() or "manual"
+        if source not in {"manual", "call24_operator"}:
+            raise ValidationError({"source": "Use manual or call24_operator for manually entered reception records."})
+        scope = _scope(request, "call24.intake.create" if source == "call24_operator" else "reception.create")
+        intake_details = data.get("intake_details", {})
+        if not isinstance(intake_details, dict):
+            raise ValidationError({"intake_details": "Provide an object of supported optional call details."})
+        allowed_details = {"branch_hint", "province", "district", "preferred_at_local", "requested_service",
+                           "horse_reference", "call_occurred_at_local"}
+        if set(intake_details) - allowed_details:
+            raise ValidationError({"intake_details": "Unsupported call detail fields were supplied."})
+        cleaned_details = {}
+        limits = {"branch_hint": 120, "province": 120, "district": 120,
+                  "requested_service": 160, "horse_reference": 240,
+                  "preferred_at_local": 40, "call_occurred_at_local": 40}
+        for key, limit in limits.items():
+            value = str(intake_details.get(key, "")).strip()
+            if len(value) > limit:
+                raise ValidationError({f"intake_details.{key}": f"Maximum length is {limit}."})
+            if value:
+                cleaned_details[key] = value
+        for key in ("preferred_at_local", "call_occurred_at_local"):
+            value = str(intake_details.get(key, "")).strip()
+            if value:
+                cleaned_details[key] = value
+        if source == "call24_operator" and not str(data.get("phone", "")).strip():
+            raise ValidationError({"phone": "A caller phone number is required for a Call24 operator intake."})
         with scoped_atomic(scope.organization_id, scope.branch_id):
             task = create_manual_reception_task(
                 organization_id=scope.organization_id, branch_id=scope.branch_id,
                 actor_id=scope.actor_id, customer_name=str(data.get("customer_name", "")),
                 phone=str(data.get("phone", "")), summary=str(data.get("summary", "")),
+                source=source, intake_details=cleaned_details,
             )
         return Response(_task_json(task), status=status.HTTP_201_CREATED)
+
+
+class ReceptionTaskMatchesView(APIView):
+    """Return possible matches for staff review; this endpoint never links or merges records."""
+    def get(self, request, task_id):
+        scope = _scope(request, "reception.read")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            task = ReceptionTask.objects.filter(pk=task_id, organization_id=scope.organization_id,
+                                                branch_id=scope.branch_id).first()
+            if task is None:
+                raise NotFound("Reception intake not found in the active branch.")
+            details = task.intake_details or {}
+            matches = {"contacts": [], "horses": [], "leads": [], "other_intakes": []}
+            query = Contact.objects.filter(organization_id=scope.organization_id, branch_id=scope.branch_id)
+            if "contact.read" in scope.permissions:
+                contact_filter = Q()
+                if task.phone.strip():
+                    contact_filter |= Q(normalized_phone=task.phone.strip())
+                if task.customer_name.strip():
+                    contact_filter |= Q(display_name__iexact=task.customer_name.strip())
+                if contact_filter:
+                    matches["contacts"] = [{"id": str(row.id), "name": row.display_name,
+                        "phone": row.normalized_phone, "match_reason": "exact_name_or_phone"}
+                        for row in query.filter(contact_filter).order_by("display_name", "id")[:10]]
+            horse_ref = str(details.get("horse_reference", "")).strip()
+            if horse_ref and "registry.read" in scope.permissions:
+                horses = Horse.objects.filter(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                                              merged_into__isnull=True)
+                horse_matches = horses.filter(name__iexact=horse_ref)[:10]
+                result = [{"id": str(row.id), "name": row.name, "tamga": row.tamga,
+                           "match_reason": "exact_horse_name"} for row in horse_matches]
+                if not result:
+                    ids = HorseIdentifier.objects.filter(organization_id=scope.organization_id,
+                        branch_id=scope.branch_id, value__iexact=horse_ref).values_list("horse_id", flat=True)[:10]
+                    result = [{"id": str(row.id), "name": row.name, "tamga": row.tamga,
+                               "match_reason": "exact_identifier"} for row in horses.filter(id__in=ids)]
+                matches["horses"] = result
+            if "lead.read" in scope.permissions:
+                lead_filter = Q()
+                if task.phone.strip(): lead_filter |= Q(phone=task.phone.strip())
+                if task.customer_name.strip(): lead_filter |= Q(contact_name__iexact=task.customer_name.strip())
+                if lead_filter:
+                    matches["leads"] = [{"id": str(row.id), "name": row.contact_name,
+                        "phone": row.phone, "status": row.status, "match_reason": "exact_name_or_phone"}
+                        for row in Lead.objects.filter(organization_id=scope.organization_id,
+                            branch_id=scope.branch_id).filter(lead_filter).order_by("-updated_at")[:10]]
+            same_phone = ReceptionTask.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, phone=task.phone).exclude(pk=task.id) if task.phone.strip() else ReceptionTask.objects.none()
+            matches["other_intakes"] = [{"id": str(row.id), "name": row.customer_name,
+                "phone": row.phone, "created_at": row.created_at.isoformat(),
+                "lead_id": str(row.lead_id) if row.lead_id else None, "match_reason": "exact_phone"}
+                for row in same_phone.order_by("-created_at")[:10]]
+        return Response({"intake_id": str(task.id), "matches": matches,
+                         "automatic_link_or_merge": False, "staff_confirmation_required": True})
 
 
 class ReceptionTaskActionView(APIView):

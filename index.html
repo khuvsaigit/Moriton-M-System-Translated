@@ -154,6 +154,7 @@
       </div>
       <div class="sb-section" style="color:var(--gold);opacity:0.85">Records</div>
       <div class="sb-list">
+        <div class="ni" data-page="leads" hidden><div class="ni-icon">📞</div><div class="ni-label">Lead management</div></div>
         <div class="ni" data-page="finance"><div class="ni-icon">💰</div><div class="ni-label">Accountant / Finance</div><span class="ni-badge b-g" id="bdg-f2">0</span></div>
         <div class="ni" data-page="history"><div class="ni-icon">📋</div><div class="ni-label">History</div></div>
         <div class="ni" data-page="timesheet"><div class="ni-icon">🕒</div><div class="ni-label">Timesheet</div></div>
@@ -899,6 +900,72 @@
         </div>
       </section>
 
+      <section class="page" id="page-leads"><div class="wb-page" id="leads" hidden>
+        <div class="ph"><div class="ph-l"><div class="ph-title">Lead management and call intake</div>
+          <div class="ph-sub">Keep every call intake separate, link reviewed intakes to a customer journey, and track contact history.</div></div></div>
+        <div id="lead-management-area" hidden>
+          <div class="wb-warning">Lead lifecycle labels are proposed in the client flow. Confirm operational rules, due times and closure reasons with Moriton before production use. Similar names or phone numbers never cause automatic merges.</div>
+          <div class="card" id="call-intake-card" hidden><div class="ch">Call24 operator intake</div>
+            <p class="muted">Save each answered call as its own intake. Submission time and operator identity are recorded by the API. This manual form does not connect to Messenger or ingest a provider file.</p>
+            <form id="call-intake-form" class="fg r3 wb-form">
+              <div class="fld"><label>Caller phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" required></div>
+              <div class="fld"><label>Caller name (if available)</label><input class="inp" name="customer_name" maxlength="200"></div>
+              <div class="fld"><label>Branch/location (if known)</label><input class="inp" name="branch_hint" maxlength="120"></div>
+              <div class="fld"><label>Province</label><input class="inp" name="province" maxlength="120"></div>
+              <div class="fld"><label>District</label><input class="inp" name="district" maxlength="120"></div>
+              <div class="fld"><label>Preferred appointment date/time as caller stated (branch timezone pending)</label><input class="inp" name="preferred_at_local" type="datetime-local"></div>
+              <div class="fld"><label>Requested service</label><input class="inp" name="requested_service" maxlength="160"></div>
+              <div class="fld"><label>Horse name or registration number (if known)</label><input class="inp" name="horse_reference" maxlength="240"></div>
+              <div class="fld"><label>Call date/time as locally recorded (timezone pending)</label><input class="inp" name="call_occurred_at_local" type="datetime-local"></div>
+              <div class="fld"><label>Call reason / notes</label><textarea class="inp" name="summary" maxlength="4000" rows="3"></textarea></div>
+              <div class="wb-form-actions"><button class="btn btn-p" type="submit">Save Call24 intake</button></div>
+            </form>
+          </div>
+          <div class="card" id="reception-intake-record-area" hidden><div class="ch">Call intake queue</div>
+            <p class="muted">These are individual reception intake records. A receptionist decides whether to create or link a lead; matching suggestions never merge or cancel records automatically.</p>
+            <div id="reception-intake-records" class="wb-table-wrap"></div>
+            <div id="reception-match-review" class="wb-table-wrap" aria-live="polite"></div>
+          </div>
+          <div class="wb-grid wb-schedule-setup">
+            <div class="card"><div class="ch">Create lead</div>
+              <form id="lead-form" class="fg r2 wb-form">
+                <div class="fld"><label>Caller / contact name</label><input class="inp" name="contact_name" maxlength="200"></div>
+                <div class="fld"><label>Phone number</label><input class="inp" name="phone" maxlength="32"></div>
+                <div class="fld"><label>Requested service</label><input class="inp" name="requested_service" maxlength="160"></div>
+                <div class="fld"><label>Request type</label><select class="inp" name="request_type"><option value="UNCLASSIFIED">Unclassified</option><option value="GENERAL_ENQUIRY">General enquiry</option><option value="PRICE_ENQUIRY">Price enquiry</option><option value="ROUTINE_APPOINTMENT">Routine appointment</option><option value="WALK_IN">Walk-in</option><option value="EMERGENCY">Emergency</option><option value="FIELD_VISIT">Field visit</option><option value="INPATIENT">Potential inpatient admission</option><option value="SURGERY_SPECIALIST">Surgery / specialist enquiry</option></select></div>
+                <div class="fld"><label>Existing horse, if staff has confirmed a match</label><select class="inp" name="horse_id" id="lead-horse-select"><option value="">No horse linked yet</option></select></div>
+                <div class="fld"><label>Reception intake to link</label><select class="inp" name="reception_task_id" id="lead-intake-select"><option value="">Create without linked intake</option></select></div>
+                <div class="fld"><label>Request summary</label><textarea class="inp" name="summary" maxlength="4000" rows="3"></textarea></div>
+                <div class="wb-form-actions"><button class="btn btn-p" type="submit">Create lead</button></div>
+              </form>
+            </div>
+            <div class="card"><div class="ch">Record contact attempt</div>
+              <form id="lead-activity-form" class="fg r2 wb-form">
+                <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-activity-lead" required></select></div>
+                <div class="fld"><label>Contact channel</label><select class="inp" name="channel" required><option value="phone">Phone</option><option value="messenger">Messenger</option><option value="sms">SMS</option><option value="email">Email</option><option value="in_person">In person</option><option value="other">Other</option></select></div>
+                <div class="fld"><label>Outcome</label><input class="inp" name="outcome" maxlength="80" required></div>
+                <div class="fld"><label>Next action</label><input class="inp" name="next_action" maxlength="240"></div>
+                <div class="fld"><label>Notes</label><textarea class="inp" name="notes" maxlength="4000" rows="3"></textarea></div>
+                <div class="fld"><label>Next contact date/time (include UTC offset)</label><input class="inp" name="next_contact_at" type="text" placeholder="2026-12-11T10:00:00+08:00"></div>
+                <div class="wb-form-actions"><button class="btn" type="submit">Save contact attempt</button></div>
+              </form>
+            </div>
+          </div>
+          <div class="card"><div class="ch">Reception leads</div>
+            <div class="fg r3 wb-change-fields"><div class="fld"><label>Search name, phone, service or notes</label><input class="inp" id="lead-search" type="search"></div><div class="fld"><label>Filter status</label><select class="inp" id="lead-status-filter"><option value="">All statuses</option></select></div><div class="fld"><label>Follow-up</label><select class="inp" id="lead-overdue-filter"><option value="">All leads</option><option value="true">Overdue only</option></select></div></div>
+            <div id="lead-assignee-note" class="muted"></div>
+            <div id="lead-status" class="p1-api-status" role="status" aria-live="polite"></div>
+            <div id="lead-records" class="wb-table-wrap"></div>
+          </div>
+          <form id="lead-intake-link-form" class="card fg r2 wb-form"><div class="ch">Link another receptionist intake</div>
+            <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-link-target" required></select></div>
+            <div class="fld"><label>Unlinked intake</label><select class="inp" name="reception_task_id" id="lead-link-intake" required></select></div>
+            <div class="wb-form-actions"><button class="btn" type="submit">Link intake</button></div>
+          </form>
+          <div class="card"><div class="ch">Lead timeline</div><div id="lead-timeline" class="wb-table-wrap">Select “View timeline” on a lead.</div></div>
+        </div>
+      </div></section>
+
       <!-- ====== FINANCE ====== -->
       <section class="page" id="page-finance">
         <div class="ph">
@@ -1502,6 +1569,7 @@
           </div>
           <div class="card"><div class="ch">Request appointment</div>
             <form id="appointment-form" class="fg r2 wb-form"><div class="fld"><label>Horse</label><select class="inp" name="horse_id" data-horses required></select></div>
+              <div class="fld"><label>Lead (optional)</label><select class="inp" name="lead_id" id="appointment-lead"><option value="">No linked lead</option></select></div>
               <div class="fld"><label>Room / resource</label><select class="inp" id="appointment-resource" name="resource_id" required></select></div>
               <div class="fld"><label>Start</label><input class="inp" name="starts_at" type="datetime-local" required></div>
               <div class="fld"><label>End</label><input class="inp" name="ends_at" type="datetime-local" required></div>

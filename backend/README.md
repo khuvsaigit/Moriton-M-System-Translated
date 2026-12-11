@@ -33,7 +33,7 @@ For a synthetic workbench identity, set `LOCAL_AUTH_PERMISSIONS` in the untracke
 local environment to the actions that identity should exercise, for example:
 
 ```dotenv
-LOCAL_AUTH_PERMISSIONS=branch.read,branch.manage,registry.read,registry.create,contact.read,contact.create,party.create,reception.read,reception.create,reception.link,visit.read,visit.create,visit.arrive,visit.assign,appointment.read,appointment.request,appointment.confirm,appointment.arrive,appointment.cancel,appointment.reschedule,roster.read,roster.manage,audit.read,demo.resource.create
+LOCAL_AUTH_PERMISSIONS=branch.read,branch.manage,registry.read,registry.create,contact.read,contact.create,party.create,reception.read,reception.create,reception.assign,reception.link,visit.read,visit.create,visit.arrive,visit.assign,call24.intake.create,lead.read,lead.create,lead.update,lead.assign,lead.activity.create,appointment.read,appointment.request,appointment.confirm,appointment.arrive,appointment.cancel,appointment.reschedule,roster.read,roster.manage,audit.read,demo.resource.create
 ```
 
 Run migrations before opening the workbench. New branch profiles are labels for
@@ -49,6 +49,21 @@ numbering, microchip enforcement, master-data ownership, merges, consent rules,
 and workload calculations are not finalized here. Call24 CSV preview/import UI
 and live Messenger connectivity remain pending the approved CSV dictionary and
 an authenticated Integrations-service session.
+Lead management uses separate permissions: `lead.read` views leads and their
+timelines; `lead.create` creates a customer journey; `lead.update` changes lead
+fields/status or links another intake; and `lead.activity.create` records a
+contact attempt. Intake linking also requires `reception.read`; recording a
+contact attempt also requires `lead.read`. These permissions remain subject to
+the API's server-side organization and branch scope.
+Lead request categories are captured as descriptive intake labels only; they do
+not trigger clinical triage or scheduling rules. Closing a lead requires a
+recorded reason. `lead.assign` allows assignment only to an active branch member
+with `lead.read`. Appointment confirmation and arrival update linked lead status
+and append lead history. Reception match suggestions are exact candidate hints;
+staff must confirm identity and no record is linked or merged by the suggestion
+endpoint.
+The Call24 operator form uses the dedicated `call24.intake.create` action. A
+Call24-only session needs no appointment, horse, clinical or report permissions.
 Raw audit API access requires `audit.read` in the current organization/branch.
 Cryptographic service assertion verification remains gated by the approved
 algorithm/key/rotation ADR; no production trust scheme was enabled.

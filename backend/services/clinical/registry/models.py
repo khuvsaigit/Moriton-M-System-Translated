@@ -80,14 +80,85 @@ class ReceptionTask(ScopedRecord):
     customer_name = models.CharField(max_length=200, blank=True)
     phone = models.CharField(max_length=32, blank=True)
     summary = models.TextField(blank=True)
+    intake_details = models.JSONField(default=dict, blank=True)
     identity_status = models.CharField(max_length=24, default="unconfirmed")
     requested_at = models.DateTimeField(null=True, blank=True)
     assigned_to = models.UUIDField(null=True, blank=True)
     linked_horse = models.ForeignKey(Horse, null=True, blank=True, on_delete=models.PROTECT, related_name="reception_tasks")
+    lead = models.ForeignKey("Lead", null=True, blank=True, on_delete=models.PROTECT, related_name="reception_tasks")
     visit = models.ForeignKey("Visit", null=True, blank=True, on_delete=models.PROTECT, related_name="reception_tasks")
     resolved_at = models.DateTimeField(null=True, blank=True)
     class Meta:
         constraints = [models.UniqueConstraint(fields=["organization_id", "branch_id", "source", "source_request_id"], condition=~models.Q(source_request_id=""), name="reception_source_request_unique")]
+
+
+class Lead(ScopedRecord):
+    """Reception-owned customer journey, separate from each intake and appointment."""
+    class RequestType(models.TextChoices):
+        UNCLASSIFIED = "UNCLASSIFIED", "Unclassified"
+        GENERAL_ENQUIRY = "GENERAL_ENQUIRY", "General enquiry"
+        PRICE_ENQUIRY = "PRICE_ENQUIRY", "Price enquiry"
+        ROUTINE_APPOINTMENT = "ROUTINE_APPOINTMENT", "Routine appointment"
+        WALK_IN = "WALK_IN", "Walk-in"
+        EMERGENCY = "EMERGENCY", "Emergency"
+        FIELD_VISIT = "FIELD_VISIT", "Field visit"
+        INPATIENT = "INPATIENT", "Potential inpatient admission"
+        SURGERY_SPECIALIST = "SURGERY_SPECIALIST", "Surgery / specialist service enquiry"
+    class Status(models.TextChoices):
+        NEW = "NEW", "New"
+        UNDER_REVIEW = "UNDER_REVIEW", "Under review"
+        CONTACT_ATTEMPTED = "CONTACT_ATTEMPTED", "Contact attempted"
+        CONTACTED = "CONTACTED", "Contacted"
+        APPOINTMENT_REQUIRED = "APPOINTMENT_REQUIRED", "Appointment required"
+        APPOINTMENT_BOOKED = "APPOINTMENT_BOOKED", "Appointment booked"
+        ARRIVED = "ARRIVED", "Arrived / checked in"
+        VISIT_COMPLETED = "VISIT_COMPLETED", "Visit completed"
+        FOLLOW_UP_REQUIRED = "FOLLOW_UP_REQUIRED", "Follow-up required"
+        FOLLOW_UP_BOOKED = "FOLLOW_UP_BOOKED", "Follow-up booked"
+        CLOSED = "CLOSED", "Closed"
+        ENQUIRY_ANSWERED = "ENQUIRY_ANSWERED", "Enquiry answered"
+        UNABLE_TO_CONTACT = "UNABLE_TO_CONTACT", "Unable to contact"
+        NOT_PROCEEDING = "NOT_PROCEEDING", "Customer not proceeding"
+        REFERRED = "REFERRED", "Referred elsewhere"
+        CANCELLED = "CANCELLED", "Appointment cancelled"
+        NO_SHOW = "NO_SHOW", "No-show"
+        EMERGENCY = "EMERGENCY", "Emergency escalated"
+        INPATIENT = "INPATIENT", "Admitted as inpatient"
+
+    source = models.CharField(max_length=32, default="manual")
+    request_type = models.CharField(max_length=32, choices=RequestType.choices, default=RequestType.UNCLASSIFIED)
+    status = models.CharField(max_length=32, choices=Status.choices, default=Status.NEW)
+    contact_name = models.CharField(max_length=200, blank=True)
+    phone = models.CharField(max_length=32, blank=True, db_index=True)
+    requested_service = models.CharField(max_length=160, blank=True)
+    summary = models.TextField(blank=True)
+    requested_at = models.DateTimeField(null=True, blank=True)
+    horse = models.ForeignKey(Horse, null=True, blank=True, on_delete=models.PROTECT, related_name="leads")
+    assigned_to = models.UUIDField(null=True, blank=True)
+    closure_reason = models.CharField(max_length=240, blank=True)
+    class Meta:
+        indexes = [models.Index(fields=["organization_id", "branch_id", "status", "created_at"], name="registry_lead_scope_status_idx")]
+
+
+class LeadActivity(models.Model):
+    """Append-only lead timeline, including contact attempts and status changes."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization_id = models.UUIDField(db_index=True)
+    branch_id = models.UUIDField(db_index=True)
+    lead = models.ForeignKey(Lead, on_delete=models.PROTECT, related_name="activities")
+    actor_id = models.UUIDField(null=True, blank=True)
+    kind = models.CharField(max_length=32)
+    channel = models.CharField(max_length=32, blank=True)
+    outcome = models.CharField(max_length=80, blank=True)
+    notes = models.TextField(blank=True)
+    next_action = models.CharField(max_length=240, blank=True)
+    next_contact_at = models.DateTimeField(null=True, blank=True)
+    from_status = models.CharField(max_length=32, blank=True)
+    to_status = models.CharField(max_length=32, blank=True)
+    details = models.JSONField(default=dict, blank=True)
+    occurred_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-occurred_at", "-id"]
 
 
 class ReceptionTaskHistory(models.Model):
@@ -323,6 +394,7 @@ class Appointment(ScopedRecord):
         COMPLETED = "COMPLETED", "Completed"
 
     horse = models.ForeignKey(Horse, on_delete=models.PROTECT, related_name="appointments")
+    lead = models.ForeignKey(Lead, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
     visit = models.ForeignKey(Visit, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
     practitioner = models.ForeignKey(Practitioner, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
     resource = models.ForeignKey(ScheduleResource, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")

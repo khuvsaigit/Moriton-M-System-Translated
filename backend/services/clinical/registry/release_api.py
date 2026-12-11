@@ -1,7 +1,7 @@
 """Scoped R1-R3 wiring that does not assume client-specific business policies."""
 from django.conf import settings
 from django.db import IntegrityError
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -12,7 +12,8 @@ from .api import _appointment_json, _horse_json, _scope, _task_json, _uuid, _ver
 from .errors import api_error
 from .models import (
     Appointment, AuditEvent, BranchProfile, Contact, Horse, HorsePartyRole,
-    Practitioner, PractitionerQualification, PractitionerShift, ScheduleResource,
+    Lead, LeadActivity, Practitioner, PractitionerQualification, PractitionerShift,
+    ReceptionTask, ScheduleResource, ServiceMembership,
 )
 from .security import scoped_atomic
 from .workflows import (
@@ -407,6 +408,340 @@ class AppointmentListView(APIView):
                 starts_at__lt=window["ends_at"], ends_at__gt=window["starts_at"])
             return Response({"items": [_appointment_json(row) for row in rows.order_by("starts_at", "id")[:200]],
                              "limit": 200})
+
+
+LEAD_STATUSES = {value for value, _label in Lead.Status.choices}
+LEAD_MANUAL_STATUSES = {
+    Lead.Status.NEW, Lead.Status.UNDER_REVIEW, Lead.Status.CONTACT_ATTEMPTED,
+    Lead.Status.CONTACTED, Lead.Status.APPOINTMENT_REQUIRED, Lead.Status.FOLLOW_UP_REQUIRED,
+    Lead.Status.ENQUIRY_ANSWERED, Lead.Status.UNABLE_TO_CONTACT,
+    Lead.Status.NOT_PROCEEDING, Lead.Status.REFERRED, Lead.Status.CLOSED,
+}
+
+
+def _lead_json(row):
+    latest_contact = row.activities.filter(kind="contact_attempt").order_by("-occurred_at", "-id").first()
+    intake_rows = list(row.reception_tasks.order_by("created_at", "id"))
+    appointments = list(row.appointments.order_by("starts_at", "id"))
+    now = timezone.now()
+    return {
+        "id": str(row.id), "source": row.source, "request_type": row.request_type, "status": row.status,
+        "contact_name": row.contact_name, "phone": row.phone,
+        "requested_service": row.requested_service, "summary": row.summary,
+        "requested_at": row.requested_at.isoformat() if row.requested_at else None,
+        "horse_id": str(row.horse_id) if row.horse_id else None,
+        "assigned_to": str(row.assigned_to) if row.assigned_to else None,
+        "closure_reason": row.closure_reason, "version": row.version,
+        "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
+        "intake_ids": [str(task.id) for task in intake_rows],
+        "intakes": [{"id": str(task.id), "source": task.source, "status": task.status,
+                     "customer_name": task.customer_name, "phone": task.phone,
+                     "summary": task.summary, "requested_at": task.requested_at.isoformat() if task.requested_at else None}
+                    for task in intake_rows],
+        "intake_count": len(intake_rows),
+        "appointments": [{"id": str(item.id), "status": item.status,
+                          "starts_at": item.starts_at.isoformat(), "ends_at": item.ends_at.isoformat()}
+                         for item in appointments],
+        "appointment_count": len(appointments),
+        "activity_count": row.activities.count(),
+        "contact_attempt_count": row.activities.filter(kind="contact_attempt").count(),
+        "last_contact_at": latest_contact.occurred_at.isoformat() if latest_contact else None,
+        "last_contact_outcome": latest_contact.outcome if latest_contact else None,
+        "next_contact_at": latest_contact.next_contact_at.isoformat() if latest_contact and latest_contact.next_contact_at else None,
+        "overdue_follow_up": bool(latest_contact and latest_contact.next_contact_at and latest_contact.next_contact_at < now),
+    }
+
+
+def _lead_activity_json(row):
+    return {
+        "id": str(row.id), "kind": row.kind, "channel": row.channel,
+        "outcome": row.outcome, "notes": row.notes, "next_action": row.next_action,
+        "next_contact_at": row.next_contact_at.isoformat() if row.next_contact_at else None,
+        "from_status": row.from_status, "to_status": row.to_status,
+        "details": row.details, "actor_id": str(row.actor_id) if row.actor_id else None,
+        "occurred_at": row.occurred_at.isoformat(),
+    }
+
+
+class LeadListCreateView(APIView):
+    def get(self, request):
+        scope = _scope(request, "lead.read")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            rows = Lead.objects.filter(organization_id=scope.organization_id, branch_id=scope.branch_id)
+            status_filter = request.query_params.get("status", "").strip()
+            query = request.query_params.get("q", "").strip()
+            if status_filter:
+                if status_filter not in LEAD_STATUSES:
+                    raise ValidationError({"status": "Unknown lead status."})
+                rows = rows.filter(status=status_filter)
+            if query:
+                rows = rows.filter(Q(contact_name__icontains=query) | Q(phone__icontains=query)
+                                   | Q(requested_service__icontains=query) | Q(summary__icontains=query))
+            source = request.query_params.get("source", "").strip()
+            if source:
+                rows = rows.filter(source=source[:32])
+            assignee = request.query_params.get("assigned_to", "").strip()
+            if assignee:
+                rows = rows.filter(assigned_to=_uuid(assignee, "assigned_to"))
+            if request.query_params.get("overdue", "").lower() in {"1", "true", "yes"}:
+                latest_contact = LeadActivity.objects.filter(lead_id=OuterRef("pk"), kind="contact_attempt").order_by("-occurred_at", "-id")
+                rows = rows.annotate(latest_contact_due=Subquery(latest_contact.values("next_contact_at")[:1])).filter(latest_contact_due__lt=timezone.now())
+            items = [_lead_json(row) for row in rows.prefetch_related("reception_tasks", "activities", "appointments").order_by("-updated_at", "id")[:100]]
+        return Response({"items": items, "limit": 100,
+                         "status_choices": [{"value": value, "label": label} for value, label in Lead.Status.choices],
+                         "editable_status_choices": [{"value": value, "label": label} for value, label in Lead.Status.choices if value in LEAD_MANUAL_STATUSES],
+                         "rules_pending_client_confirmation": True})
+
+    def post(self, request):
+        from django.utils.dateparse import parse_datetime
+        scope = _scope(request, "lead.create")
+        data = request.data
+        if data.get("reception_task_id"):
+            intake_scope = _scope(request, "reception.read")
+            if (intake_scope.organization_id, intake_scope.branch_id) != (scope.organization_id, scope.branch_id):
+                raise PermissionDenied("Lead and intake must use the same authorized branch.")
+        name = str(data.get("contact_name", "")).strip()
+        phone = str(data.get("phone", "")).strip()
+        service = str(data.get("requested_service", "")).strip()
+        summary = str(data.get("summary", "")).strip()
+        source = str(data.get("source", "")).strip()
+        request_type = str(data.get("request_type", Lead.RequestType.UNCLASSIFIED)).strip()
+        if request_type not in Lead.RequestType.values:
+            raise ValidationError({"request_type": "Choose a supported request type."})
+        if len(name) > 200 or len(phone) > 32 or len(service) > 160 or len(source) > 32:
+            raise ValidationError({"detail": "A lead field is longer than the supported limit."})
+        requested_at = None
+        if data.get("requested_at"):
+            requested_at = parse_datetime(str(data["requested_at"]))
+            if requested_at is None or requested_at.utcoffset() is None:
+                raise ValidationError({"requested_at": "Use an ISO timestamp with an explicit timezone offset."})
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            horse = None
+            if data.get("horse_id"):
+                horse_scope = _scope(request, "registry.read")
+                if (horse_scope.organization_id, horse_scope.branch_id) != (scope.organization_id, scope.branch_id):
+                    raise PermissionDenied("Lead and horse must use the same authorized branch.")
+                horse = Horse.objects.filter(pk=data["horse_id"], organization_id=scope.organization_id,
+                                             branch_id=scope.branch_id, merged_into__isnull=True).first()
+                if horse is None:
+                    raise NotFound("Horse is not available in the active branch.")
+            task = None
+            if data.get("reception_task_id"):
+                task = ReceptionTask.objects.select_for_update().filter(pk=data["reception_task_id"],
+                    organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+                if task is None:
+                    raise NotFound("Reception intake is not available in the active branch.")
+                if task.lead_id:
+                    raise ValidationError({"reception_task_id": "This intake is already linked to a lead."})
+                if not name:
+                    name = task.customer_name
+                if not phone:
+                    phone = task.phone
+                if not summary:
+                    summary = task.summary
+                if not service:
+                    service = str(task.intake_details.get("requested_service", ""))
+                if not source:
+                    source = task.source
+            if not source:
+                source = "manual"
+            row = Lead.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                created_by=scope.actor_id, assigned_to=scope.actor_id, source=source, contact_name=name, phone=phone,
+                request_type=request_type, requested_service=service, summary=summary, requested_at=requested_at, horse=horse)
+            if task:
+                task.lead = row
+                task.version += 1
+                task.save(update_fields=["lead", "version", "updated_at"])
+                LeadActivity.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                    lead=row, actor_id=scope.actor_id, kind="intake_linked", details={"reception_task_id": str(task.id)})
+            LeadActivity.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                lead=row, actor_id=scope.actor_id, kind="created", to_status=row.status)
+            AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                actor_id=scope.actor_id, action="lead.created", aggregate_type="lead", aggregate_id=row.id,
+                aggregate_version=row.version, correlation_id=row.id,
+                details={"source": row.source, "reception_task_id": str(task.id) if task else None})
+            result = _lead_json(row)
+        return Response(result, status=201)
+
+
+class LeadAssigneeListView(APIView):
+    def get(self, request):
+        scope = _scope(request, "lead.assign")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            memberships = ServiceMembership.objects.filter(
+                organization_id=scope.organization_id, branch_id=scope.branch_id,
+                active=True,
+            ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=timezone.now())).order_by("actor_id", "role")
+            unique = {}
+            for row in memberships:
+                if "lead.read" not in (row.permissions or []):
+                    continue
+                unique.setdefault(str(row.actor_id), {"actor_id": str(row.actor_id), "roles": []})["roles"].append(row.role)
+        return Response({"items": list(unique.values())})
+
+
+class LeadUpdateView(APIView):
+    def patch(self, request, lead_id):
+        scope = _scope(request, "lead.update")
+        data = request.data
+        allowed = {"status", "contact_name", "phone", "requested_service", "summary", "horse_id", "closure_reason", "request_type", "assigned_to"}
+        if set(data.keys()) - allowed - {"expected_version"}:
+            raise ValidationError({"detail": "Unsupported lead fields were supplied."})
+        if "expected_version" not in data or type(data.get("expected_version")) is not int:
+            raise ValidationError({"expected_version": "A positive current version is required."})
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            row = Lead.objects.select_for_update().filter(id=lead_id,
+                organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+            if row is None:
+                raise NotFound("Lead not found in the active branch.")
+            if row.version != data["expected_version"]:
+                return api_error(request, code="version_conflict", message="Lead changed; refresh and retry.", status_code=409)
+            old_status = row.status
+            changed = []
+            if "assigned_to" in data:
+                assign_scope = _scope(request, "lead.assign")
+                if (assign_scope.organization_id, assign_scope.branch_id) != (scope.organization_id, scope.branch_id):
+                    raise PermissionDenied("Lead assignment must use the same authorized branch.")
+                target_actor = _uuid(data["assigned_to"], "assigned_to") if data["assigned_to"] else None
+                if target_actor:
+                    membership = ServiceMembership.objects.filter(
+                        organization_id=scope.organization_id, branch_id=scope.branch_id,
+                        actor_id=target_actor, active=True,
+                    ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=timezone.now())).first()
+                    if membership is None or "lead.read" not in (membership.permissions or []):
+                        raise ValidationError({"assigned_to": "Choose an active branch member with lead.read access."})
+                row.assigned_to = target_actor
+                changed.append("assigned_to")
+            if "request_type" in data:
+                request_type = str(data["request_type"])
+                if request_type not in Lead.RequestType.values:
+                    raise ValidationError({"request_type": "Choose a supported request type."})
+                row.request_type = request_type
+                changed.append("request_type")
+            for field, limit in (("contact_name", 200), ("phone", 32), ("requested_service", 160),
+                                 ("summary", 4000), ("closure_reason", 240)):
+                if field in data:
+                    value = str(data[field]).strip()
+                    if len(value) > limit:
+                        raise ValidationError({field: f"Maximum length is {limit}."})
+                    setattr(row, field, value)
+                    changed.append(field)
+            if "horse_id" in data:
+                horse_scope = _scope(request, "registry.read")
+                if (horse_scope.organization_id, horse_scope.branch_id) != (scope.organization_id, scope.branch_id):
+                    raise PermissionDenied("Lead and horse must use the same authorized branch.")
+                row.horse = Horse.objects.filter(pk=data["horse_id"], organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, merged_into__isnull=True).first() if data["horse_id"] else None
+                if data["horse_id"] and row.horse is None:
+                    raise NotFound("Horse is not available in the active branch.")
+                changed.append("horse")
+            if "status" in data:
+                status_value = str(data["status"])
+                if status_value not in LEAD_MANUAL_STATUSES:
+                    raise ValidationError({"status": "This status is recorded by appointment or visit workflow, or awaits an approved closure rule."})
+                closure_reason = str(data.get("closure_reason", row.closure_reason)).strip()
+                if status_value == Lead.Status.CLOSED and not closure_reason:
+                    raise ValidationError({"closure_reason": "Enter a reason when closing a lead."})
+                row.status = status_value
+                changed.append("status")
+            if not changed:
+                raise ValidationError({"detail": "Provide at least one field to update."})
+            row.version += 1
+            row.save()
+            LeadActivity.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                lead=row, actor_id=scope.actor_id,
+                kind="assigned" if "assigned_to" in changed else ("status_changed" if row.status != old_status else "updated"),
+                from_status=old_status if row.status != old_status else "",
+                to_status=row.status if row.status != old_status else "",
+                details={"changed_fields": changed})
+            AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                actor_id=scope.actor_id, action="lead.updated", aggregate_type="lead", aggregate_id=row.id,
+                aggregate_version=row.version, correlation_id=row.id,
+                details={"changed_fields": changed, "from_status": old_status, "to_status": row.status})
+            result = _lead_json(row)
+        return Response(result)
+
+
+class LeadIntakeLinkView(APIView):
+    def post(self, request, lead_id):
+        scope = _scope(request, "lead.update")
+        intake_scope = _scope(request, "reception.read")
+        if (intake_scope.organization_id, intake_scope.branch_id) != (scope.organization_id, scope.branch_id):
+            raise PermissionDenied("Lead and intake must use the same authorized branch.")
+        task_id = _uuid(request.data.get("reception_task_id"), "reception_task_id")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            lead = Lead.objects.select_for_update().filter(id=lead_id,
+                organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+            task = ReceptionTask.objects.select_for_update().filter(id=task_id,
+                organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+            if lead is None or task is None:
+                raise NotFound("Lead or intake not found in the active branch.")
+            if task.lead_id and task.lead_id != lead.id:
+                raise ValidationError({"reception_task_id": "This intake is already linked to another lead."})
+            if task.lead_id == lead.id:
+                return Response({"lead_id": str(lead.id), "reception_task_id": str(task.id), "already_linked": True})
+            task.lead = lead
+            task.version += 1
+            task.save(update_fields=["lead", "version", "updated_at"])
+            lead.version += 1
+            lead.save(update_fields=["version", "updated_at"])
+            LeadActivity.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                lead=lead, actor_id=scope.actor_id, kind="intake_linked", details={"reception_task_id": str(task.id)})
+            AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                actor_id=scope.actor_id, action="lead.intake_linked", aggregate_type="lead", aggregate_id=lead.id,
+                aggregate_version=lead.version, correlation_id=lead.id, details={"reception_task_id": str(task.id)})
+        return Response({"lead_id": str(lead.id), "reception_task_id": str(task.id)})
+
+
+class LeadActivityListCreateView(APIView):
+    def get(self, request, lead_id):
+        scope = _scope(request, "lead.read")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            lead = Lead.objects.filter(id=lead_id, organization_id=scope.organization_id,
+                                       branch_id=scope.branch_id).first()
+            if lead is None:
+                raise NotFound("Lead not found in the active branch.")
+            rows = LeadActivity.objects.filter(lead=lead, organization_id=scope.organization_id,
+                branch_id=scope.branch_id).order_by("occurred_at", "id")[:500]
+            return Response({"items": [_lead_activity_json(row) for row in rows], "limit": 500})
+
+    def post(self, request, lead_id):
+        from django.utils.dateparse import parse_datetime
+        scope = _scope(request, "lead.activity.create")
+        read_scope = _scope(request, "lead.read")
+        if (read_scope.organization_id, read_scope.branch_id) != (scope.organization_id, scope.branch_id):
+            raise PermissionDenied("Lead activity and lead must use the same authorized branch.")
+        data = request.data
+        channel = str(data.get("channel", "")).strip().lower()
+        outcome = str(data.get("outcome", "")).strip()
+        notes = str(data.get("notes", "")).strip()
+        next_action = str(data.get("next_action", "")).strip()
+        if channel not in {"phone", "messenger", "sms", "email", "in_person", "other"}:
+            raise ValidationError({"channel": "Choose a supported contact channel."})
+        if len(outcome) > 80 or len(next_action) > 240 or len(notes) > 4000:
+            raise ValidationError({"detail": "A contact attempt field is longer than the supported limit."})
+        next_at = None
+        if data.get("next_contact_at"):
+            next_at = parse_datetime(str(data["next_contact_at"]))
+            if next_at is None or next_at.utcoffset() is None:
+                raise ValidationError({"next_contact_at": "Use an ISO timestamp with an explicit timezone offset."})
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            lead = Lead.objects.select_for_update().filter(id=lead_id,
+                organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+            if lead is None:
+                raise NotFound("Lead not found in the active branch.")
+            row = LeadActivity.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                lead=lead, actor_id=scope.actor_id, kind="contact_attempt", channel=channel,
+                outcome=outcome, notes=notes, next_action=next_action, next_contact_at=next_at)
+            lead.version += 1
+            lead.save(update_fields=["version", "updated_at"])
+            AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                actor_id=scope.actor_id, action="lead.contact_attempt_recorded", aggregate_type="lead",
+                aggregate_id=lead.id, aggregate_version=lead.version, correlation_id=lead.id,
+                details={"activity_id": str(row.id), "channel": channel, "outcome": outcome,
+                         "next_contact_at": next_at.isoformat() if next_at else None})
+            result = _lead_activity_json(row)
+        return Response(result, status=201)
 
 
 class RosterReadView(APIView):

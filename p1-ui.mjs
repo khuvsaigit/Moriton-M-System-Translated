@@ -9,6 +9,7 @@ export function localApiBase(value) {
 
 const sections = [
   ['branch', 'Current branch', ['branch.read'], '🏢'],
+  ['leads', 'Lead management', ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'call24.intake.create'], '📞'],
   ['appointments', 'Appointments and roster', ['appointment.read', 'roster.read'], '🗓️'],
   ['audit', 'Audit history', ['audit.read'], '📋'],
 ];
@@ -57,7 +58,7 @@ if (typeof document !== 'undefined') initialize();
 
 function initialize() {
   const $ = (id) => document.getElementById(id);
-  const placements = { branch: 'page-dashboard', appointments: 'page-planned', audit: 'page-history' };
+  const placements = { branch: 'page-dashboard', leads: 'page-leads', appointments: 'page-planned', audit: 'page-history' };
   for (const [id, target] of Object.entries(placements)) {
     const area = $(id);
     area.classList.remove('page', 'wb-page');
@@ -86,9 +87,15 @@ function initialize() {
     $('p1-connect').disabled = false;
     restoreLegacyMenus();
     for (const [id] of sections) $(id).hidden = true;
+    $('leads').hidden = true; $('call-intake-form').reset();
     $('workbench-home').hidden = true; $('workbench-home').classList.remove('active');
     $('p1-connect-card').hidden = false;
     for (const id of ['appointment-records', 'roster-records', 'audit-records']) $(id).replaceChildren();
+    for (const id of ['lead-records', 'lead-timeline']) $(id).replaceChildren();
+    $('reception-match-review').replaceChildren();
+    $('reception-intake-records').replaceChildren();
+    for (const id of ['lead-form', 'lead-activity-form', 'lead-intake-link-form']) $(id).reset();
+    leadRows = []; intakeRows = []; receptionRows = []; horseRows = []; leadEditableChoices = [];
     $('api-visit-records').replaceChildren(); $('api-reception-records').replaceChildren(); $('api-waiting-area').hidden = true;
     $('screening-area').hidden = true; $('screening-questions').replaceChildren(); $('screening-review-note').textContent = '';
     $('screening-review-records').replaceChildren();
@@ -146,7 +153,12 @@ function initialize() {
   function configureMenus() {
     for (const id of ['p1-nav-heading', 'p1-nav-list', 'p1-drawer-heading', 'p1-drawer-list', 'p1-mobile-nav']) $(id).hidden = true;
     $('branch').hidden = !can('branch.read') && !can('branch.manage');
+    const canLeads = can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('call24.intake.create');
+    $('leads').hidden = !canLeads;
     $('appointments').hidden = !can('appointment.read') && !can('appointment.request') && !can('roster.read');
+    $('lead-management-area').hidden = !canLeads;
+    $('call-intake-card').hidden = !can('call24.intake.create');
+    $('reception-intake-record-area').hidden = !can('reception.read');
     $('audit').hidden = !can('audit.read');
     const pharmacyAllowed = can('pharmacy.read') || can('pharmacy.prescribe');
     $('p1-pharmacy-area').hidden = !pharmacyAllowed;
@@ -162,6 +174,7 @@ function initialize() {
       register: ['registry.create', 'registry.read'],
       waiting: ['visit.read'],
       planned: ['appointment.read', 'appointment.request', 'roster.read'],
+      leads: ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'call24.intake.create'],
       history: ['audit.read'],
       pharmacy: ['pharmacy.read', 'pharmacy.prescribe'],
     };
@@ -172,9 +185,13 @@ function initialize() {
         item.hidden = allowed ? item.dataset.p1OriginalHidden === '1' : true;
       }
     }
+    for (const item of document.querySelectorAll('[data-page="leads"]')) item.hidden = !canLeads;
     for (const [id, permission] of [['branch-form', 'branch.manage'],
       ['resource-form', 'demo.resource.create'], ['appointment-form', 'appointment.request'],
-      ['roster-admin-area', 'roster.manage']]) $(id).hidden = !can(permission);
+      ['roster-admin-area', 'roster.manage'], ['lead-form', 'lead.create'],
+      ['lead-activity-form', 'lead.activity.create'], ['lead-intake-link-form', 'lead.update']]) $(id).hidden = !can(permission);
+    $('lead-activity-form').hidden = !can('lead.activity.create') || !can('lead.read');
+    $('lead-intake-link-form').hidden = !can('lead.update') || !can('lead.read') || !can('reception.read');
     window.p1OriginalRegistrationReady?.();
   }
   function restoreLegacyMenus() {
@@ -225,6 +242,139 @@ function initialize() {
         return [horseNames.get(row.horse_id) || row.horse_id, `${row.starts_at} – ${row.ends_at}`, `${row.status} / ${row.version}`, actions];
       }));
     }
+    if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.activity.create')) await loadLeadManagement();
+  }
+
+  const leadStatusLabels = {
+    NEW: 'New', UNDER_REVIEW: 'Under review', CONTACT_ATTEMPTED: 'Contact attempted', CONTACTED: 'Contacted',
+    APPOINTMENT_REQUIRED: 'Appointment required', APPOINTMENT_BOOKED: 'Appointment booked', ARRIVED: 'Arrived / checked in',
+    VISIT_COMPLETED: 'Visit completed', FOLLOW_UP_REQUIRED: 'Follow-up required', FOLLOW_UP_BOOKED: 'Follow-up booked',
+    CLOSED: 'Closed', ENQUIRY_ANSWERED: 'Enquiry answered', UNABLE_TO_CONTACT: 'Unable to contact',
+    NOT_PROCEEDING: 'Customer not proceeding', REFERRED: 'Referred elsewhere', CANCELLED: 'Appointment cancelled',
+    NO_SHOW: 'No-show', EMERGENCY: 'Emergency escalated', INPATIENT: 'Admitted as inpatient',
+  };
+  let leadRows = [], intakeRows = [], receptionRows = [], horseRows = [], leadEditableChoices = [], leadAssignees = [];
+  function populateLeadChoices() {
+    const list = leadRows || [];
+    const appointmentLead = $('appointment-lead');
+    if (appointmentLead) {
+      const prior = appointmentLead.value; appointmentLead.replaceChildren(new Option('No linked lead', ''));
+      list.forEach((row) => appointmentLead.add(new Option(`${row.contact_name || 'Unnamed contact'} · ${row.phone || row.id.slice(0, 8)}`, row.id)));
+      if (list.some((row) => row.id === prior)) appointmentLead.value = prior;
+    }
+    for (const id of ['lead-activity-lead', 'lead-link-target']) {
+      const select = $(id); if (select) options(select, list, (row) => `${row.contact_name || 'Unnamed contact'} · ${row.phone || row.id.slice(0, 8)} · ${leadStatusLabels[row.status] || row.status}`);
+    }
+    for (const id of ['lead-intake-select', 'lead-link-intake']) {
+      const select = $(id); if (select) options(select, intakeRows, (row) => `${row.source} · ${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'} · ${row.summary || row.id.slice(0, 8)}`);
+    }
+    const horseSelect = $('lead-horse-select');
+    if (horseSelect) {
+      const prior = horseSelect.value; horseSelect.replaceChildren(new Option('No horse linked yet', ''));
+      horseRows.forEach((row) => horseSelect.add(new Option(`${row.name}${row.tamga ? ` · ${row.tamga}` : ''}`, row.id)));
+      if (horseRows.some((row) => row.id === prior)) horseSelect.value = prior;
+      horseSelect.disabled = !can('registry.read');
+    }
+  }
+  async function showLeadTimeline(lead) {
+    const result = await client.request(`/api/v1/leads/${lead.id}/activities`);
+    table('lead-timeline', ['Time', 'Activity', 'Contact', 'Outcome / status', 'Notes', 'Next action'], result.items.map((row) => [
+      row.occurred_at, row.kind, row.channel || '—', row.outcome || [row.from_status, row.to_status].filter(Boolean).join(' → ') || '—',
+      row.notes || (Object.keys(row.details || {}).length ? JSON.stringify(row.details) : '—'), [row.next_action, row.next_contact_at].filter(Boolean).join(' · ') || '—',
+    ]));
+  }
+  async function reviewReceptionMatches(task) {
+    const result = await client.request(`/api/v1/reception/tasks/${task.id}/matches`);
+    const rows = [];
+    for (const [kind, records] of Object.entries(result.matches || {})) {
+      for (const record of records) rows.push([kind.replaceAll('_', ' '), record.name || '—', record.phone || '—', record.status || '—', record.match_reason]);
+    }
+    table('reception-match-review', ['Possible match type', 'Name', 'Phone', 'Status', 'Why shown'], rows);
+    $('reception-match-review').prepend(element('p', 'Possible matches only. Confirm identity with the caller and staff records; this view never links, merges, or changes records.'));
+  }
+  async function loadLeadManagement() {
+    if (!can('lead.read') && !can('lead.create') && !can('lead.update') && !can('lead.assign') && !can('lead.activity.create') && !can('reception.read') && !can('reception.create') && !can('call24.intake.create')) return;
+    if (can('reception.read')) {
+      const tasks = await client.request('/api/v1/reception/tasks');
+      receptionRows = tasks.items || [];
+      intakeRows = receptionRows.filter((row) => !row.lead_id);
+      table('reception-intake-records', ['Intake ID', 'Source / submitted', 'Caller', 'Request details', 'Reception status', 'Lead', 'Actions'], receptionRows.map((row) => {
+        const actions = element('div'); actions.className = 'actions';
+        if (!row.assigned_to && can('reception.assign')) actions.append(button('Assign to me', async () => {
+          await client.request(`/api/v1/reception/tasks/${row.id}/actions`, { method: 'POST', body: { action: 'assign', assigned_to: session.actor_id, expected_version: row.version } });
+          await loadLeadManagement(); message('Intake assigned to you.');
+        }));
+        actions.append(button('Review possible matches', () => reviewReceptionMatches(row)));
+        return [row.id, `${row.source} · ${row.created_at || row.id}`, `${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'}`,
+        [row.intake_details?.requested_service, row.summary, row.intake_details?.branch_hint,
+          row.intake_details?.province, row.intake_details?.district, row.intake_details?.horse_reference,
+          row.intake_details?.preferred_at_local].filter(Boolean).join(' · ') || '—',
+        row.status, row.lead_id || 'Not linked', actions];
+      }));
+    }
+    if (can('registry.read')) {
+      const horses = await client.request('/api/v1/horses?limit=100');
+      horseRows = horses.items || [];
+    } else horseRows = [];
+    if (can('lead.read')) {
+      const query = new URLSearchParams();
+      if ($('lead-search').value.trim()) query.set('q', $('lead-search').value.trim());
+      if ($('lead-status-filter').value) query.set('status', $('lead-status-filter').value);
+      if ($('lead-overdue-filter').value) query.set('overdue', $('lead-overdue-filter').value);
+      const result = await client.request('/api/v1/leads' + (query.size ? `?${query}` : ''));
+      leadRows = result.items || [];
+      leadEditableChoices = result.editable_status_choices || [];
+      leadAssignees = can('lead.assign') ? (await client.request('/api/v1/leads/assignees')).items || [] : [];
+      $('lead-assignee-note').textContent = can('lead.assign')
+        ? 'Assignment candidates are active branch members with lead.read access; actor IDs are shown because no staff directory names are available in this API.'
+        : 'Lead assignment is hidden unless the server grants lead.assign.';
+      const selectedStatus = $('lead-status-filter').value;
+      $('lead-status-filter').replaceChildren(new Option('All statuses', ''));
+      (result.status_choices || []).forEach((choice) => $('lead-status-filter').add(new Option(choice.label, choice.value)));
+      $('lead-status-filter').value = selectedStatus;
+      $('lead-status').textContent = result.rules_pending_client_confirmation
+        ? 'Showing branch-scoped leads. Proposed lifecycle rules, follow-up deadlines and closure policy still need Moriton confirmation.'
+        : 'Showing branch-scoped leads.';
+      table('lead-records', ['Lead ID / contact', 'Horse', 'Source', 'Status', 'Assigned actor ID', 'Service / request', 'Contact / next follow-up', 'Intakes / appointments', 'Actions'], leadRows.map((row) => {
+        const actions = element('div'); actions.className = 'actions';
+        if (can('lead.update') && leadEditableChoices.some((choice) => choice.value === row.status)) {
+          const select = element('select'); select.className = 'inp';
+          leadEditableChoices.forEach((choice) => select.add(new Option(choice.label, choice.value)));
+          select.value = row.status;
+          actions.append(select, button('Save status', async () => {
+            const body = { status: select.value, expected_version: row.version };
+            if (select.value === 'CLOSED') {
+              body.closure_reason = window.prompt('Reason for closing this lead?')?.trim() || '';
+              if (!body.closure_reason) throw new Error('A closure reason is required.');
+            }
+            await client.request(`/api/v1/leads/${row.id}`, { method: 'PATCH', body });
+            await loadLeadManagement(); message('Lead status saved and recorded in its timeline.');
+          }));
+        } else if (can('lead.update')) actions.append(element('span', 'Status follows appointment/visit workflow or approved closure rules.'));
+        if (can('lead.assign')) {
+          const select = element('select'); select.className = 'inp';
+          select.add(new Option('Select assignee', ''));
+          leadAssignees.forEach((person) => select.add(new Option(`${person.actor_id} · ${(person.roles || []).join(', ')}`, person.actor_id)));
+          if (row.assigned_to && leadAssignees.some((person) => person.actor_id === row.assigned_to)) select.value = row.assigned_to;
+          actions.append(select, button('Assign', async () => {
+            if (!select.value) throw new Error('Choose an active branch member with lead.read access.');
+            await client.request(`/api/v1/leads/${row.id}`, { method: 'PATCH', body: { assigned_to: select.value, expected_version: row.version } });
+            await loadLeadManagement(); message('Lead assignment saved and recorded in the audit history.');
+          }));
+        }
+        actions.append(button('View timeline', () => showLeadTimeline(row)));
+        return [`${row.id} · ${row.contact_name || 'Unnamed contact'} · ${row.phone || 'No phone'}`, row.horse_id || 'Unlinked', row.source,
+          leadStatusLabels[row.status] || row.status, row.assigned_to || 'Unassigned',
+          [row.request_type, row.requested_service, row.summary].filter(Boolean).join(' · ') || '—',
+          `${row.last_contact_at || 'No contact recorded'} · ${row.overdue_follow_up ? 'OVERDUE: ' : ''}${row.next_contact_at || 'No follow-up date'}`,
+          `${row.intake_count} intakes · ${row.appointment_count} appointments · ${row.contact_attempt_count} contacts`, actions];
+      }));
+    }
+    populateLeadChoices();
+    $('lead-intake-select').disabled = !can('reception.read') || !intakeRows.length;
+    $('lead-link-intake').disabled = !can('reception.read') || !intakeRows.length;
+    if (!can('lead.read')) $('lead-records').replaceChildren(element('p', 'This session needs lead.read to view the lead queue. Create and contact actions are checked separately by the server.'));
+    if (!can('reception.read')) $('lead-status').textContent += ' reception.read is needed to view and link reception intakes.';
   }
   async function loadAudit(next = false) {
     const query = new URLSearchParams();
@@ -412,7 +562,8 @@ function initialize() {
   window.p1PageChanged = (page) => {
     if (!session) return;
     if (page === 'dashboard' && can('branch.read')) run(loadBranch);
-    if (page === 'planned' && (can('appointment.read') || can('roster.read'))) run(loadSchedule);
+    if (page === 'planned' && (can('appointment.read') || can('appointment.request') || can('roster.read'))) run(loadSchedule);
+    if (page === 'leads') run(loadLeadManagement);
     if (page === 'history' && can('audit.read')) run(() => loadAudit());
     if (page === 'pharmacy') run(loadP1Pharmacy);
     if (page === 'waiting') run(loadVisits);
@@ -438,7 +589,8 @@ function initialize() {
     $('p1-api-state').textContent = 'Connected · server permissions';
     $('p1-logout').disabled = false; $('p1-connect').disabled = true; configureMenus();
     await loadBranch(); window.p1OriginalRegistrationReady?.();
-    if (can('appointment.read') || can('roster.read')) await loadSchedule();
+    if (can('appointment.read') || can('appointment.request') || can('roster.read')) await loadSchedule();
+    if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('call24.intake.create')) await loadLeadManagement();
     if (can('visit.read')) await loadVisits();
     if (can('clinical_note.draft.write') && can('visit.read')) await loadClinicalDrafts();
     if (document.querySelector('.page.active')?.id === 'page-pharmacy') await loadP1Pharmacy();
@@ -448,7 +600,42 @@ function initialize() {
   form('branch-form', async (body) => { await client.request('/api/v1/branches/current', { method: profile ? 'PATCH' : 'POST', body: { ...body, ...(profile ? { expected_version: profile.version } : {}) } }); await loadBranch(); message('Current-branch profile saved.'); });
   form('window-form', loadSchedule);
   form('resource-form', async (body) => { await client.request('/api/v1/dev/scheduling-resources', { method: 'POST', body: { ...body, resource_type: 'room' } }); await loadSchedule(); message('Synthetic local room created.'); });
-  form('appointment-form', async (body) => { body.starts_at = iso(body.starts_at); body.ends_at = iso(body.ends_at); await client.request('/api/v1/appointments', { method: 'POST', body }); await loadSchedule(); message('Appointment requested; no visit or clinical clearance created.'); });
+  form('appointment-form', async (body) => { body.starts_at = iso(body.starts_at); body.ends_at = iso(body.ends_at); if (!body.lead_id) delete body.lead_id; await client.request('/api/v1/appointments', { method: 'POST', body }); await loadSchedule(); message('Appointment requested; it remains unconfirmed and creates no visit or clinical clearance.'); });
+  form('call-intake-form', async (body) => {
+    const intakeDetails = {};
+    for (const key of ['branch_hint', 'province', 'district', 'requested_service', 'horse_reference']) {
+      if (body[key].trim()) intakeDetails[key] = body[key].trim();
+      delete body[key];
+    }
+    for (const key of ['preferred_at_local', 'call_occurred_at_local']) {
+      if (body[key]) intakeDetails[key] = body[key];
+      delete body[key];
+    }
+    const result = await client.request('/api/v1/reception/tasks', { method: 'POST', body: { ...body, source: 'call24_operator', intake_details: intakeDetails } });
+    $('call-intake-form').reset(); await loadLeadManagement(); message(`Call24 intake ${result.id} saved as a separate reception record. No identity match or appointment was created.`);
+  });
+  form('lead-form', async (body) => {
+    if (!body.reception_task_id) delete body.reception_task_id;
+    if (!body.horse_id) delete body.horse_id;
+    if (!body.contact_name && !body.phone && !body.summary) throw new Error('Enter at least a caller name, phone number or request summary.');
+    await client.request('/api/v1/leads', { method: 'POST', body });
+    $('lead-form').reset(); await loadLeadManagement(); message('Lead created. It remains separate from any appointment until staff links one.');
+  });
+  form('lead-activity-form', async (body) => {
+    const leadId = body.lead_id; delete body.lead_id;
+    if (!body.next_contact_at) delete body.next_contact_at;
+    const result = await client.request(`/api/v1/leads/${leadId}/activities`, { method: 'POST', body });
+    const lead = leadRows.find((row) => row.id === leadId); if (lead) await showLeadTimeline(lead);
+    $('lead-activity-form').reset(); message(`Contact attempt recorded at ${result.occurred_at}.`);
+  });
+  form('lead-intake-link-form', async (body) => {
+    const leadId = body.lead_id; delete body.lead_id;
+    await client.request(`/api/v1/leads/${leadId}/intakes`, { method: 'POST', body });
+    await loadLeadManagement(); message('Reception intake linked to the lead.');
+  });
+  $('lead-search').addEventListener('input', () => { if (can('lead.read')) run(loadLeadManagement); });
+  $('lead-status-filter').addEventListener('change', () => { if (can('lead.read')) run(loadLeadManagement); });
+  $('lead-overdue-filter').addEventListener('change', () => { if (can('lead.read')) run(loadLeadManagement); });
   form('roster-practitioner-form', async (body) => { await client.request('/api/v1/roster/practitioners', { method: 'POST', body }); await loadSchedule(); message('Practitioner added to the local roster.'); });
   form('roster-qualification-form', async (body) => {
     const practitioner = body.practitioner_id; delete body.practitioner_id;

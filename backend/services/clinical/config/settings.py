@@ -32,6 +32,10 @@ ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "django.contrib.sessions", "rest_framework", "registry"]
 MIDDLEWARE = [
+    # ALB health probes use the target's private IP in Host. Handle only the
+    # dedicated probe paths before Django's normal Host validation; ordinary
+    # requests still pass through the complete middleware stack below.
+    "registry.alb_healthcheck.AlbHealthCheckMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "registry.dev_cors.LocalFrontendCorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",

@@ -14,11 +14,20 @@
 <!-- ============================================================
      PWA — суулгаж болох програм болгох (manifest + icon)
      ============================================================ -->
-<link rel="manifest" href="manifest.json?v=20261127-r8-p1-pharmacy">
-<link rel="icon" href="icons/favicon.ico" sizes="any">
-<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
-<link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<script>
+  if (new URLSearchParams(location.search).get('localDemo') === '1') {
+    for (const [rel, href, type, sizes] of [
+      ['manifest', 'manifest.json?v=20261127-r8-p1-pharmacy'],
+      ['icon', 'icons/favicon.ico', '', 'any'],
+      ['icon', 'icons/icon-192.png', 'image/png', '192x192'],
+      ['icon', 'icons/icon-512.png', 'image/png', '512x512'],
+      ['apple-touch-icon', 'icons/apple-touch-icon.png'],
+    ]) {
+      const link = document.createElement('link'); link.rel = rel; link.href = href;
+      if (type) link.type = type; if (sizes) link.sizes = sizes; document.head.append(link);
+    }
+  }
+</script>
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -27,7 +36,9 @@
 <!-- Shared UAT has a deployment-provided Cognito config and never loads Firebase. -->
 <script src="uat-config.js?v=uat1"></script>
 <script type="module">
-  if (!window.MORITON_UAT_CONFIG) import('./firebase.js?v=20261127-r8-p1-pharmacy');
+  const localDemo = new URLSearchParams(location.search).get('localDemo') === '1';
+  window.MORITON_UAT_MODE = !localDemo;
+  if (localDemo) import('./firebase.js?v=20261127-r8-p1-pharmacy');
 </script>
 
 <link rel="stylesheet" href="style.css?v=20261127-r8-p1-pharmacy">
@@ -2077,14 +2088,14 @@
 <script src="timesheet.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="dailyreport.js?v=20261127-r8-p1-pharmacy"></script>
 <script>
-  if (!window.MORITON_UAT_CONFIG) document.write('<script src="dashboard-backend-demo.js?v=20261127-r8-p1-pharmacy"><\/script>');
+  if (new URLSearchParams(location.search).get('localDemo') === '1') document.write('<script src="dashboard-backend-demo.js?v=20261127-r8-p1-pharmacy"><\/script>');
 </script>
 <script type="module" src="p1-ui.mjs?v=20261127-r8-p1-pharmacy"></script>
 <script type="module" src="uat-auth.mjs?v=uat1"></script>
 
 <!-- PWA: service worker бүртгэх, автомат шинэчлэлт, суулгах товч -->
 <script>
-  if (!window.MORITON_UAT_CONFIG) document.write('<script src="pwa.js?v=20261127-r8-p1-pharmacy"><\/script>');
+  if (new URLSearchParams(location.search).get('localDemo') === '1') document.write('<script src="pwa.js?v=20261127-r8-p1-pharmacy"><\/script>');
 </script>
 </body>
 </html>

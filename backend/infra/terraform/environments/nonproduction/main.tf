@@ -116,6 +116,8 @@ module "clinical_service" {
     MORITON_ENVIRONMENT = "nonproduction"
     DJANGO_DEBUG        = "0"
     DJANGO_ALLOWED_HOSTS = try(var.clinical_service.allowed_hosts, "clinical")
+    MORITON_COGNITO_ISSUER = try(var.clinical_service.cognito_issuer, "")
+    MORITON_COGNITO_APP_CLIENT_ID = try(var.clinical_service.cognito_app_client_id, "")
   }
   tags = local.common_tags
 }

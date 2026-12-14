@@ -304,6 +304,26 @@ class ServiceMembership(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["organization_id", "branch_id", "actor_id", "role"], name="membership_scope_actor_role_unique")]
 
+class CognitoIdentityLink(models.Model):
+    """Explicit link from a verified Cognito subject to one Moriton membership scope.
+
+    This is an identity index, not an authorization source. Permissions are always
+    loaded from the active ServiceMembership row for the linked scope.
+    """
+    issuer = models.CharField(max_length=255)
+    subject = models.CharField(max_length=128)
+    actor_id = models.UUIDField(db_index=True)
+    organization_id = models.UUIDField(db_index=True)
+    branch_id = models.UUIDField(db_index=True)
+    role = models.CharField(max_length=48)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["issuer", "subject"], name="cognito_identity_issuer_subject_unique")]
+
+
 class RegisteredDevice(models.Model):
     class Status(models.TextChoices):
         PENDING = "PENDING"; ACTIVE = "ACTIVE"; REVOKED = "REVOKED"

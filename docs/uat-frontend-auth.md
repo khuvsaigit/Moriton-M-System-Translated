@@ -1,10 +1,11 @@
 # Shared UAT frontend authentication
 
-The shared UAT shell has a Cognito Authorization Code + PKCE path. When
-`uat-config.js` is present, the browser does not load `firebase.js`, the local
-dashboard demo, or the PWA service worker. The local username/password form is
-replaced by the Moriton UAT sign-in button. The UAT view is limited to the
-API-backed Lead Management / Call Intake screen.
+The shared UAT shell has a Cognito Authorization Code + PKCE path. The page is
+in UAT mode by default and fails closed if `uat-config.js` is absent or contains
+placeholders. It does not load `firebase.js`, the local dashboard demo, or the
+PWA service worker. The local username/password form is replaced by the Moriton
+UAT sign-in button. The UAT view is limited to the API-backed Lead Management /
+Call Intake screen. Local preview requires an explicit `?localDemo=1` query.
 
 ## Configure the UAT static artifact
 

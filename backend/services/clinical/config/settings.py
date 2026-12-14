@@ -8,6 +8,8 @@ ENVIRONMENT = os.getenv("MORITON_ENVIRONMENT", "local").lower()
 IS_DEPLOYED_ENVIRONMENT = ENVIRONMENT in {"dev", "development", "test", "uat", "nonproduction", "production"}
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "unsafe-local-only" if not IS_DEPLOYED_ENVIRONMENT else "")
 DEBUG = os.getenv("DJANGO_DEBUG", "0") == "1"
+MORITON_COGNITO_ISSUER = os.getenv("MORITON_COGNITO_ISSUER", "").rstrip("/")
+MORITON_COGNITO_APP_CLIENT_ID = os.getenv("MORITON_COGNITO_APP_CLIENT_ID", "")
 ALLOWED_HOSTS = [host.strip() for host in os.getenv(
     "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,clinical"
 ).split(",") if host.strip()]
@@ -24,6 +26,8 @@ if IS_DEPLOYED_ENVIRONMENT:
         raise ImproperlyConfigured("Local mock authentication cannot be enabled in deployed environments")
     if os.getenv("LOCAL_CALL24_BRIDGE_ENABLED", "0") == "1":
         raise ImproperlyConfigured("The local Call24 bridge cannot be enabled in deployed environments")
+    if not MORITON_COGNITO_ISSUER.startswith("https://cognito-idp.") or not MORITON_COGNITO_APP_CLIENT_ID:
+        raise ImproperlyConfigured("MORITON_COGNITO_ISSUER and MORITON_COGNITO_APP_CLIENT_ID are required in deployed environments")
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "django.contrib.sessions", "rest_framework", "registry"]
@@ -45,7 +49,10 @@ USE_TZ = True
 TIME_ZONE = "UTC"
 REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["registry.identity.HasMoritonScope"],
-    "DEFAULT_AUTHENTICATION_CLASSES": ["registry.identity.MoritonSessionAuthentication"],
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "registry.identity.CognitoBearerAuthentication",
+        "registry.identity.MoritonSessionAuthentication",
+    ],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "EXCEPTION_HANDLER": "registry.errors.moriton_exception_handler",
 }

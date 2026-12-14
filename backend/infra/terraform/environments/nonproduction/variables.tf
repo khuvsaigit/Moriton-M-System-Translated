@@ -8,7 +8,6 @@ variable "aws_account_id" {
 }
 variable "aws_region" {
   type        = string
-  description = "Approved primary Region."
   default     = "ap-southeast-2"
   description = "Temporary UAT Region is Sydney; switch to Seoul only after the account and client-approved deployment boundary are ready."
   validation {
@@ -86,6 +85,8 @@ variable "clinical_service" {
     migration_database_url_secret_arn = string
     django_secret_arn         = string
     allowed_hosts             = string
+    cognito_issuer             = string
+    cognito_app_client_id      = string
     schedule = optional(object({
       start_schedule_expression       = string
       daily_stop_schedule_expression  = string
@@ -103,6 +104,8 @@ variable "clinical_service" {
       length(var.clinical_service.database_url_secret_arn) > 0 &&
       length(var.clinical_service.migration_database_url_secret_arn) > 0 &&
       length(var.clinical_service.django_secret_arn) > 0 &&
+      startswith(var.clinical_service.cognito_issuer, "https://cognito-idp.") &&
+      length(var.clinical_service.cognito_app_client_id) > 0 &&
       length(var.clinical_service.cpu) > 0 &&
       length(var.clinical_service.memory) > 0 &&
       (var.clinical_service.schedule == null || (
@@ -113,6 +116,6 @@ variable "clinical_service" {
         length(var.clinical_service.schedule.alert_email_addresses) > 0
       ))
     )
-    error_message = "Clinical ECS requires approved RDS, task size, built image, and runtime secret ARNs."
+    error_message = "Clinical ECS requires approved RDS, task size, built image, runtime secret ARNs, and Cognito issuer/app-client configuration."
   }
 }

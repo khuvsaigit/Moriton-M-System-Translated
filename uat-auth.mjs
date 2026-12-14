@@ -1,7 +1,8 @@
 /* Shared UAT authentication: Cognito Authorization Code + PKCE, no client secret.
  * Provide window.MORITON_UAT_CONFIG in uat-config.js at deployment time. */
 const config = window.MORITON_UAT_CONFIG;
-const isConfigured = config && ['issuer', 'clientId', 'redirectUri'].every((key) => typeof config[key] === 'string' && config[key]);
+const isUatMode = window.MORITON_UAT_MODE;
+const isConfigured = config && ['issuer', 'domain', 'clientId', 'redirectUri'].every((key) => typeof config[key] === 'string' && config[key] && !config[key].includes('REPLACE_WITH'));
 
 function base64url(bytes) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes)))
@@ -22,7 +23,19 @@ function validIssuer(value) {
   return url.origin + url.pathname;
 }
 
-if (isConfigured) {
+if (isUatMode && !isConfigured) {
+  document.addEventListener('DOMContentLoaded', () => {
+    const form = document.querySelector('#login .login-form');
+    if (!form) return;
+    form.replaceChildren();
+    const notice = document.createElement('p');
+    notice.className = 'p1-api-status error';
+    notice.textContent = 'UAT sign-in is not configured. Ask the deployment owner to add the approved Cognito settings; local sign-in is disabled here.';
+    form.append(notice);
+  });
+}
+
+if (isUatMode && isConfigured) {
   const issuer = validIssuer(config.issuer);
   const domainUrl = new URL(config.domain || issuer);
   if (domainUrl.protocol !== 'https:' || domainUrl.username || domainUrl.password || domainUrl.pathname !== '/' || domainUrl.search || domainUrl.hash) {

@@ -1438,7 +1438,7 @@ function applyRolePermissions() {
 }
 
 function doLogin() {
-  if (window.MORITON_UAT_CONFIG) return;
+  if (window.MORITON_UAT_MODE) return;
   const userSel = document.getElementById('login-user');
   const pwInput = document.getElementById('login-pw');
   const err = document.getElementById('login-err');
@@ -1478,7 +1478,7 @@ function doLogin() {
 }
 
 function logout() {
-  if (window.MORITON_UAT_CONFIG) {
+  if (window.MORITON_UAT_MODE) {
     window.moritonUatAuth?.signOut();
     return;
   }
@@ -11844,7 +11844,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  if (window.MORITON_UAT_CONFIG) {
+  if (window.MORITON_UAT_MODE) {
     // Shared UAT authenticates through Cognito and uses the Clinical API only.
     // Do not restore a browser-local legacy user or initialize its Firebase UI.
     setupNav();

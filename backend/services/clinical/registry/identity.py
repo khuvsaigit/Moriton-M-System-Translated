@@ -3,14 +3,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from uuid import UUID
 
+import jwt
+from jwt import PyJWKClient
+from jwt.exceptions import PyJWKClientError, PyJWTError
 from django.contrib.auth.models import AnonymousUser
+from django.conf import settings
+from django.db.models import Q
+from django.utils import timezone as django_timezone
 from django.utils.deprecation import MiddlewareMixin
-from rest_framework.authentication import BaseAuthentication, SessionAuthentication
+from rest_framework.authentication import BaseAuthentication, SessionAuthentication, get_authorization_header
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import BasePermission
 
-from .models import ServiceMembership
+from .models import CognitoIdentityLink, ServiceMembership
 from .security import AuthorizationContext, authorize, scoped_atomic
 
 
@@ -29,6 +37,80 @@ class VerifiedIdentity:
 class MoritonPrincipal:
     id: UUID
     is_authenticated: bool = True
+
+
+@lru_cache(maxsize=4)
+def _cognito_jwks_client(issuer: str) -> PyJWKClient:
+    return PyJWKClient(f"{issuer}/.well-known/jwks.json", cache_keys=True)
+
+
+class CognitoBearerAuthentication(BaseAuthentication):
+    """Verify Cognito access tokens and resolve authorization from Moriton records."""
+
+    def authenticate(self, request):
+        parts = get_authorization_header(request).split()
+        if not parts or parts[0].lower() != b"bearer":
+            return None
+        if len(parts) != 2:
+            raise AuthenticationFailed("Malformed bearer authorization header.")
+
+        issuer = settings.MORITON_COGNITO_ISSUER
+        app_client_id = settings.MORITON_COGNITO_APP_CLIENT_ID
+        if not issuer or not app_client_id:
+            raise AuthenticationFailed("Cognito API authentication is not configured.")
+
+        token = parts[1].decode("ascii", errors="ignore")
+        try:
+            signing_key = _cognito_jwks_client(issuer).get_signing_key_from_jwt(token)
+            claims = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256"],
+                issuer=issuer,
+                options={"verify_aud": False, "require": ["exp", "iat", "sub", "client_id", "token_use"]},
+            )
+        except (PyJWTError, PyJWKClientError, ValueError) as exc:
+            raise AuthenticationFailed("Invalid or expired Cognito access token.") from exc
+
+        if claims.get("token_use") != "access" or claims.get("client_id") != app_client_id:
+            raise AuthenticationFailed("Cognito token type or app client is not allowed.")
+        subject = claims.get("sub")
+        if not isinstance(subject, str) or not subject:
+            raise AuthenticationFailed("Cognito token has no valid subject.")
+
+        link = CognitoIdentityLink.objects.filter(issuer=issuer, subject=subject, active=True).first()
+        if link is None:
+            raise AuthenticationFailed("This Cognito user is not linked to an approved Moriton membership.")
+
+        now = django_timezone.now()
+        with scoped_atomic(link.organization_id, link.branch_id):
+            membership = ServiceMembership.objects.filter(
+                actor_id=link.actor_id,
+                organization_id=link.organization_id,
+                branch_id=link.branch_id,
+                role=link.role,
+                active=True,
+            ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now)).first()
+        if membership is None:
+            raise AuthenticationFailed("The linked Moriton membership is inactive or expired.")
+
+        expires_at = datetime.fromtimestamp(int(claims["exp"]), tz=timezone.utc)
+        if membership.valid_until:
+            expires_at = min(expires_at, membership.valid_until)
+        request.moriton_scope = AuthorizationContext(
+            actor_id=membership.actor_id,
+            organization_id=membership.organization_id,
+            branch_id=membership.branch_id,
+            permissions=frozenset(membership.permissions),
+            policy_version=membership.policy_version,
+            active=membership.active,
+            expires_at=expires_at,
+        )
+        request.moriton_principal = MoritonPrincipal(membership.actor_id)
+        return request.moriton_principal, claims
+
+    def authenticate_header(self, request):
+        return "Bearer"
 
 
 def bind_verified_identity(request, identity: VerifiedIdentity) -> None:

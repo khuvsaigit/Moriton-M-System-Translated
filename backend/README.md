@@ -36,9 +36,10 @@ local environment to the actions that identity should exercise, for example:
 LOCAL_AUTH_PERMISSIONS=branch.read,branch.manage,registry.read,registry.create,contact.read,contact.create,party.create,reception.read,reception.create,reception.assign,reception.link,visit.read,visit.create,visit.arrive,visit.assign,call24.intake.create,lead.read,lead.create,lead.update,lead.assign,lead.activity.create,appointment.read,appointment.request,appointment.confirm,appointment.arrive,appointment.cancel,appointment.reschedule,roster.read,roster.manage,audit.read,demo.resource.create
 ```
 
-Run migrations before opening the workbench. New branch profiles are labels for
-the session's existing branch; they do not grant membership, switch scope or
-create a new operational branch. Branch-profile, contact, party and appointment
+Run migrations before opening the workbench. Branch profiles are labels for the
+session's already-authorized branch; creating or updating one requires the
+server-side `branch.manage` permission. They do not grant membership, switch
+scope or create a new operational branch. Contact, party and appointment
 cancel/reschedule writes require both `DEBUG=1` and explicit local auth opt-in;
 they are unavailable in staging/production while client rules are pending.
 Rescheduling the local prototype clears confirmation and returns it to

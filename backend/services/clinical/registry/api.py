@@ -1,6 +1,7 @@
 """Clinical service HTTP API; domain behavior lives in registry.workflows."""
 from __future__ import annotations
 
+import re
 from uuid import UUID
 
 from django.db import connection
@@ -41,6 +42,12 @@ from .workflows import (
     transition_reception_task,
     write_draft_note,
 )
+
+
+def normalize_mongolian_phone(value):
+    """Return E.164-like +976 + eight national digits, or None if invalid."""
+    compact = re.sub(r"[\s().-]", "", str(value or ""))
+    return compact if re.fullmatch(r"\+976\d{8}", compact) else None
 
 
 def _scope(request, action: str):
@@ -497,11 +504,15 @@ class ReceptionTaskListCreateView(APIView):
                 cleaned_details[key] = value
         if source == "call24_operator" and not str(data.get("phone", "")).strip():
             raise ValidationError({"phone": "A caller phone number is required for this intake."})
+        normalized_phone = normalize_mongolian_phone(data.get("phone"))
+        if source == "call24_operator" and not normalized_phone:
+            raise ValidationError({"phone": "Enter a Mongolian number as +976 followed by exactly 8 digits."})
         with scoped_atomic(scope.organization_id, scope.branch_id):
             task = create_manual_reception_task(
                 organization_id=scope.organization_id, branch_id=scope.branch_id,
                 actor_id=scope.actor_id, customer_name=str(data.get("customer_name", "")),
-                phone=str(data.get("phone", "")), summary=str(data.get("summary", "")),
+                phone=normalized_phone if source == "call24_operator" else str(data.get("phone", "")),
+                summary=str(data.get("summary", "")),
                 source=source, intake_details=cleaned_details,
             )
         return Response(_task_json(task), status=status.HTTP_201_CREATED)

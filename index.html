@@ -35,14 +35,14 @@
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
 
 <!-- Shared UAT has a deployment-provided Cognito config and never loads Firebase. -->
-<script src="uat-config.js?v=uat3"></script>
+<script src="uat-config.js?v=uat4"></script>
 <script type="module">
   const localDemo = new URLSearchParams(location.search).get('localDemo') === '1';
   window.MORITON_UAT_MODE = !localDemo;
   if (localDemo) import('./firebase.js?v=20261127-r8-p1-pharmacy');
 </script>
 
-<link rel="stylesheet" href="style.css?v=20261216-auth-scope-fix">
+<link rel="stylesheet" href="style.css?v=20261216-calling-intake-fix">
 <link rel="stylesheet" href="backend-workbench.css?v=20261127-r8-p1-pharmacy">
 </head>
 <body>
@@ -952,10 +952,10 @@
           <div class="card" id="call-intake-card" hidden><div class="ch">Calling patient details</div>
             <p class="muted">Fill caller details</p>
             <form id="call-intake-form" class="fg r3 wb-form">
-              <div class="fld"><label>Caller phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" required></div>
+              <div class="fld"><label>Caller phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" autocomplete="tel" placeholder="+976 9911 2233" required><small class="muted">Use +976 followed by 8 digits, for example +976 99XX XXXX or +976 1 145 2222.</small></div>
               <div class="fld"><label>Caller name (if available)</label><input class="inp" name="customer_name" maxlength="200"></div>
               <div class="fld"><label>Caller's address</label><input class="inp" name="caller_address" maxlength="240"></div>
-              <div class="fld"><label>Preferred Branch *</label><select class="inp" name="preferred_branch_id" id="preferred-branch" required><option value="">-- Select --</option></select></div>
+              <div class="fld"><label>Preferred Branch *</label><select class="inp" name="preferred_branch_id" id="preferred-branch" required><option value="">-- Select --</option></select><small class="muted" id="preferred-branch-status" role="status">Loading branches available to your session…</small></div>
               <div class="fld"><label>Province</label><input class="inp" name="province" maxlength="120"></div>
               <div class="fld"><label>District</label><input class="inp" name="district" maxlength="120"></div>
               <div class="fld"><label>Preferred appointment date/time</label><input class="inp" name="preferred_at_local" type="datetime-local"></div>
@@ -968,6 +968,7 @@
             </form>
           </div>
           <div class="card" id="reception-intake-record-area" hidden><div class="ch">Call intake queue</div>
+            <div class="row" style="justify-content:flex-end;margin-bottom:8px"><button type="button" class="btn btn-sm" id="reception-intake-refresh">Refresh queue</button></div>
             <div id="reception-intake-records" class="wb-table-wrap"></div>
             <div id="reception-match-review" class="wb-table-wrap" aria-live="polite"></div>
           </div>
@@ -976,7 +977,7 @@
             <div class="card"><div class="ch">Create Lead</div>
               <form id="lead-form" class="fg r2 wb-form">
                 <div class="fld"><label>Caller / contact name</label><input class="inp" name="contact_name" maxlength="200"></div>
-                <div class="fld"><label>Phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" required></div>
+                <div class="fld"><label>Phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" autocomplete="tel" placeholder="+976 9911 2233" required></div>
                 <div class="fld"><label>Requested service</label><input class="inp" name="requested_service" maxlength="160"></div>
                 <div class="fld"><label>Request type</label><select class="inp" name="request_type"><option value="UNCLASSIFIED">Unclassified</option><option value="GENERAL_ENQUIRY">General enquiry</option><option value="PRICE_ENQUIRY">Price enquiry</option><option value="ROUTINE_APPOINTMENT">Routine appointment</option><option value="WALK_IN">Walk-in</option><option value="EMERGENCY">Emergency</option><option value="FIELD_VISIT">Field visit</option><option value="INPATIENT">Potential inpatient admission</option><option value="SURGERY_SPECIALIST">Surgery / specialist enquiry</option></select></div>
                 <div class="fld"><label>Existing horse, if staff has confirmed a match</label><select class="inp" name="horse_id" id="lead-horse-select"><option value="">No horse linked yet</option></select></div>
@@ -989,6 +990,7 @@
           </div>
           <div class="lead-workflow-step" data-lead-step="contact" hidden>
             <div class="card"><div class="ch">Record Contact Attempt</div>
+              <div id="lead-contact-status" class="p1-api-status" role="status" aria-live="polite"></div>
               <form id="lead-activity-form" class="fg r2 wb-form">
                 <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-activity-lead" required></select></div>
                 <div class="fld"><label>Contact channel</label><select class="inp" name="channel" required><option value="phone">Phone</option><option value="messenger">Messaging app</option><option value="sms">SMS</option><option value="email">Email</option><option value="in_person">In person</option><option value="other">Other</option></select></div>
@@ -1002,6 +1004,7 @@
           </div>
           <div class="lead-workflow-step" data-lead-step="queue" hidden>
           <div class="card"><div class="ch">Lead Queue</div>
+            <div class="row" style="justify-content:flex-end"><button type="button" class="btn btn-sm" id="lead-queue-refresh">Refresh queue</button></div>
             <div class="fg r3 wb-change-fields"><div class="fld"><label>Search name, phone, service or notes</label><input class="inp" id="lead-search" type="search"></div><div class="fld"><label>Filter status</label><select class="inp" id="lead-status-filter"><option value="">All statuses</option></select></div><div class="fld"><label>Follow-up</label><select class="inp" id="lead-overdue-filter"><option value="">All leads</option><option value="true">Overdue only</option></select></div></div>
             <div id="lead-assignee-note" class="muted"></div>
             <div id="lead-status" class="p1-api-status" role="status" aria-live="polite"></div>
@@ -1010,13 +1013,19 @@
           </div>
           <div class="lead-workflow-step" data-lead-step="link" hidden>
           <form id="lead-intake-link-form" class="card fg r2 wb-form"><div class="ch">Link another intake</div>
+            <div id="lead-link-status" class="p1-api-status" role="status" aria-live="polite"></div>
             <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-link-target" required></select></div>
             <div class="fld"><label>Unlinked intake</label><select class="inp" name="reception_task_id" id="lead-link-intake" required></select></div>
             <div class="wb-form-actions"><button class="btn" type="submit">Link intake</button></div>
           </form>
           </div>
           <div class="lead-workflow-step" data-lead-step="timeline" hidden>
-            <div class="card"><div class="ch">Lead Timeline</div><div id="lead-timeline" class="wb-table-wrap">Select “View timeline” from the lead queue.</div></div>
+            <div class="card"><div class="ch">Lead Timeline</div>
+              <div class="fg r2"><div class="fld"><label for="lead-timeline-lead">Lead</label><select class="inp" id="lead-timeline-lead"><option value="">Select a lead</option></select></div>
+                <div class="fld"><label>&nbsp;</label><button type="button" class="btn" id="lead-timeline-load">Load timeline</button></div></div>
+              <div id="lead-timeline-status" class="p1-api-status" role="status" aria-live="polite"></div>
+              <div id="lead-timeline" class="wb-table-wrap">Select a lead and load its timeline.</div>
+            </div>
           </div>
         </div>
       </div></section>
@@ -1597,6 +1606,7 @@
         <div class="card"><div class="ch">Branch profile</div>
           <p class="muted">This profile does not create another operational branch, grant membership or change your branch scope.</p>
           <p id="branch-record" class="wb-record-summary"></p>
+          <div id="branch-status" class="p1-api-status" role="status" aria-live="polite"></div>
           <form id="branch-form" class="fg r2 wb-form"><div class="fld"><label>Branch name</label><input class="inp" name="display_name" required maxlength="160"></div>
             <div class="fld"><label>Branch code</label><input class="inp" name="code" required maxlength="32"></div>
             <div class="wb-form-actions"><button class="btn btn-p" type="submit">Save profile</button></div></form>
@@ -2127,7 +2137,7 @@
 
 <div id="print-area"></div>
 
-<script src="app.js?v=20261216-auth-scope-fix"></script>
+<script src="app.js?v=20261216-calling-intake-fix"></script>
 <script src="lab.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="pharmacy.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="timesheet.js?v=20261127-r8-p1-pharmacy"></script>
@@ -2135,8 +2145,8 @@
 <script>
   if (new URLSearchParams(location.search).get('localDemo') === '1') document.write('<script src="dashboard-backend-demo.js?v=20261127-r8-p1-pharmacy"><\/script>');
 </script>
-<script type="module" src="p1-ui.mjs?v=20261216-auth-scope-fix"></script>
-<script type="module" src="uat-auth.mjs?v=uat3"></script>
+<script type="module" src="p1-ui.mjs?v=20261216-calling-intake-fix"></script>
+<script type="module" src="uat-auth.mjs?v=uat4"></script>
 
 <!-- PWA: service worker бүртгэх, автомат шинэчлэлт, суулгах товч -->
 <script>

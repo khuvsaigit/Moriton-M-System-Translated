@@ -8,7 +8,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .api import _appointment_json, _horse_json, _scope, _task_json, _uuid, _version, _visit_json
+from .api import _appointment_json, _horse_json, _scope, _task_json, _uuid, _version, _visit_json, normalize_mongolian_phone
 from .errors import api_error
 from .models import (
     Appointment, AuditEvent, BranchProfile, Contact, Horse, HorsePartyRole,
@@ -120,7 +120,6 @@ class CurrentBranchView(APIView):
 
     def post(self, request):
         scope = _scope(request, "branch.manage")
-        require_local_prototype()
         value = BranchInput(data=request.data)
         value.is_valid(raise_exception=True)
         try:
@@ -137,7 +136,6 @@ class CurrentBranchView(APIView):
 
     def patch(self, request):
         scope = _scope(request, "branch.manage")
-        require_local_prototype()
         value = BranchInput(data=request.data)
         value.is_valid(raise_exception=True)
         with scoped_atomic(scope.organization_id, scope.branch_id):
@@ -530,6 +528,7 @@ class LeadListCreateView(APIView):
                 raise PermissionDenied("Lead and intake must use the same authorized branch.")
         name = str(data.get("contact_name", "")).strip()
         phone = str(data.get("phone", "")).strip()
+        normalized_phone = normalize_mongolian_phone(phone)
         service = str(data.get("requested_service", "")).strip()
         summary = str(data.get("summary", "")).strip()
         source = str(data.get("source", "")).strip()
@@ -571,14 +570,17 @@ class LeadListCreateView(APIView):
                     service = str(task.intake_details.get("requested_service", ""))
                 if not source:
                     source = task.source
+            normalized_phone = normalize_mongolian_phone(phone)
             if not phone:
                 raise ValidationError({"phone": "A phone number is required to create a lead."})
+            if not normalized_phone:
+                raise ValidationError({"phone": "Enter a Mongolian number as +976 followed by exactly 8 digits."})
             if not summary:
                 raise ValidationError({"summary": "A request summary is required to create a lead."})
             if not source:
                 source = "manual"
             row = Lead.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
-                created_by=scope.actor_id, assigned_to=scope.actor_id, source=source, contact_name=name, phone=phone,
+                created_by=scope.actor_id, assigned_to=scope.actor_id, source=source, contact_name=name, phone=normalized_phone,
                 request_type=request_type, requested_service=service, summary=summary, requested_at=requested_at, horse=horse)
             if task:
                 task.lead = row

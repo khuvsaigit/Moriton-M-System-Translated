@@ -23,17 +23,17 @@ paths:
       security: [{sessionAuth: []}]
       responses: {'200': {description: Current authorized branch profile or null}}
     post:
-      operationId: createLocalBranchProfile
+      operationId: createCurrentBranchProfile
       security: [{sessionAuth: []}]
-      description: Current-branch metadata only, DEBUG and local auth required. Does not grant memberships or create another branch.
+      description: Creates metadata for the already-authorized current branch. Requires branch.manage; does not create another operational branch, grant membership or change session scope.
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/BranchProfileInput'}
-      responses: {'201': {description: Local current-branch profile recorded}, '403': {description: Production or missing permission}, '409': {description: Profile exists}}
+      responses: {'201': {description: Current-branch profile recorded with audit history}, '403': {description: branch.manage required}, '409': {description: Profile exists}}
     patch:
-      operationId: updateLocalBranchProfile
+      operationId: updateCurrentBranchProfile
       security: [{sessionAuth: []}]
       requestBody:
         required: true
@@ -43,7 +43,7 @@ paths:
               allOf:
                 - {$ref: '#/components/schemas/BranchProfileInput'}
                 - {$ref: '#/components/schemas/VersionCheck'}
-      responses: {'200': {description: Profile updated with audit}, '403': {description: Local prototype unavailable}, '409': {description: Stale version}}
+      responses: {'200': {description: Profile updated with audit}, '403': {description: branch.manage required}, '409': {description: Stale version}}
   /branches/choices:
     get:
       operationId: listPreferredBranchChoices
@@ -239,7 +239,7 @@ paths:
               type: object
               properties:
                 contact_name: {type: string, maxLength: 200}
-                phone: {type: string, maxLength: 32}
+                phone: {type: string, maxLength: 32, description: New leads use a Mongolian number (+976 plus eight national digits); accepted separators are normalized}
                 source: {type: string, maxLength: 32}
                 request_type: {type: string, enum: [UNCLASSIFIED, GENERAL_ENQUIRY, PRICE_ENQUIRY, ROUTINE_APPOINTMENT, WALK_IN, EMERGENCY, FIELD_VISIT, INPATIENT, SURGERY_SPECIALIST]}
                 requested_service: {type: string, maxLength: 160}
@@ -576,7 +576,7 @@ components:
       properties:
         source: {type: string, enum: [manual, call24_operator]}
         customer_name: {type: string}
-        phone: {type: string}
+        phone: {type: string, maxLength: 32, description: For operator-entered intakes, use +976 followed by exactly eight national digits; accepted separators are normalized}
         summary: {type: string}
         intake_details:
           type: object

@@ -152,7 +152,8 @@ function initialize() {
     try { return await task(); } catch (error) {
       if (error.status === 401) clearSession();
       const active = document.querySelector('.page.active')?.id;
-      const target = active === 'page-waiting' ? $('api-waiting-status')
+      const target = active === 'page-dashboard' ? $('branch-status')
+        : active === 'page-waiting' ? $('api-waiting-status')
         : active === 'page-planned' ? $('schedule-status')
         : active === 'page-history' ? $('audit-status')
           : active === 'page-exam' && !$('screening-area').hidden ? $('screening-status')
@@ -161,6 +162,20 @@ function initialize() {
     }
   }
   const values = (form) => Object.fromEntries(new FormData(form).entries());
+  function normalizeMongolianPhone(value) {
+    const compact = String(value || '').replace(/[\s().-]/g, '');
+    return /^\+976\d{8}$/.test(compact) ? compact : '';
+  }
+  function bindMongolianPhone(input) {
+    const validate = () => input.setCustomValidity(
+      input.value.trim() && !normalizeMongolianPhone(input.value)
+        ? 'Enter +976 followed by exactly 8 digits. Example: +976 9911 2233.' : '',
+    );
+    input.addEventListener('input', validate);
+    input.addEventListener('change', validate);
+  }
+  bindMongolianPhone($('call-intake-form').elements.phone);
+  bindMongolianPhone($('lead-form').elements.phone);
   function iso(value) { const date = new Date(value); if (!value || !Number.isFinite(date.getTime())) throw new Error('Enter a valid date and time.'); return date.toISOString(); }
   function table(target, headers, rows) {
     const grid = element('table'), head = element('tr'); headers.forEach((label) => head.append(element('th', label)));
@@ -275,6 +290,7 @@ function initialize() {
     if (!can('branch.read')) return;
     const result = await client.request('/api/v1/branches/current'); profile = result.profile;
     $('branch-record').textContent = profile ? `${profile.display_name} (${profile.code}) · version ${profile.version}` : `Branch ${result.branch_id}: profile not yet recorded.`;
+    $('branch-status').textContent = profile ? 'Branch profile is saved.' : 'Save this current-branch profile with branch.manage to make it available in the required intake branch list. This does not create a new operational branch.';
     if (profile) { $('branch-form').elements.display_name.value = profile.display_name; $('branch-form').elements.code.value = profile.code; }
   }
   function windowQuery() { return new URLSearchParams({ starts_at: iso($('window-start').value), ends_at: iso($('window-end').value) }); }
@@ -343,6 +359,7 @@ function initialize() {
     const form = $('lead-form');
     form.elements.contact_name.value = task.customer_name || '';
     form.elements.phone.value = task.phone || '';
+    form.elements.phone.dispatchEvent(new Event('input', { bubbles: true }));
     form.elements.requested_service.value = task.intake_details?.requested_service || '';
     form.elements.summary.value = task.summary || '';
     form.elements.request_type.value = 'UNCLASSIFIED';
@@ -351,13 +368,14 @@ function initialize() {
     showLeadStep('create');
     const missing = [];
     if (!form.elements.phone.value.trim()) missing.push('Phone number');
+    else if (!normalizeMongolianPhone(form.elements.phone.value)) missing.push('Valid Mongolian phone number (+976 plus 8 digits)');
     if (!form.elements.summary.value.trim()) missing.push('Request summary');
     if (missing.length) {
       const alert = $('lead-form-validation');
       alert.textContent = `Please complete the required field${missing.length > 1 ? 's' : ''}: ${missing.join(' and ')}.`;
       alert.hidden = false;
       window.alert(alert.textContent);
-      form.elements[missing[0] === 'Phone number' ? 'phone' : 'summary'].focus();
+      form.elements[missing[0].includes('Phone') ? 'phone' : 'summary'].focus();
     }
   }
   function populateLeadChoices() {
@@ -368,9 +386,20 @@ function initialize() {
       list.forEach((row) => appointmentLead.add(new Option(`${row.contact_name || 'Unnamed contact'} · ${row.phone || row.id.slice(0, 8)}`, row.id)));
       if (list.some((row) => row.id === prior)) appointmentLead.value = prior;
     }
-    for (const id of ['lead-activity-lead', 'lead-link-target']) {
+    for (const id of ['lead-activity-lead', 'lead-link-target', 'lead-timeline-lead']) {
       const select = $(id); if (select) options(select, list, (row) => `${row.contact_name || 'Unnamed contact'} · ${row.phone || row.id.slice(0, 8)} · ${leadStatusLabels[row.status] || row.status}`);
     }
+    const hasVisibleLeads = can('lead.read') && list.length > 0;
+    $('lead-activity-lead').disabled = !hasVisibleLeads;
+    $('lead-activity-form').querySelector('button[type="submit"]').disabled = !hasVisibleLeads || !can('lead.activity.create');
+    $('lead-contact-status').textContent = hasVisibleLeads
+      ? 'Choose a lead and save an attempt to send it to the Clinical API.'
+      : 'No readable leads are available yet; create a lead first or request lead.read.';
+    $('lead-timeline-lead').disabled = !hasVisibleLeads;
+    $('lead-timeline-load').disabled = !hasVisibleLeads;
+    $('lead-timeline-status').textContent = hasVisibleLeads
+      ? 'Select a lead and load its activity history.'
+      : 'No readable leads are available for a timeline yet.';
     for (const id of ['lead-intake-select', 'lead-link-intake']) {
       const select = $(id); if (select) options(select, intakeRows, (row) => `${displayIntakeSource(row.source)} · ${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'} · ${row.summary || row.id.slice(0, 8)}`);
     }
@@ -383,12 +412,14 @@ function initialize() {
     }
   }
   async function showLeadTimeline(lead) {
+    $('lead-timeline-lead').value = lead.id;
     const result = await client.request(`/api/v1/leads/${lead.id}/activities`);
     table('lead-timeline', ['Time', 'Activity', 'Contact', 'Outcome / status', 'Notes', 'Next action'], result.items.map((row) => [
       row.occurred_at, row.kind, row.channel || '—', row.outcome || [row.from_status, row.to_status].filter(Boolean).join(' → ') || '—',
       row.notes || (Object.keys(row.details || {}).length ? JSON.stringify(row.details) : '—'), [row.next_action, row.next_contact_at].filter(Boolean).join(' · ') || '—',
     ]));
     showLeadStep('timeline');
+    $('lead-timeline-status').textContent = `Timeline loaded for ${lead.contact_name || lead.phone || 'selected lead'}.`;
   }
   async function reviewReceptionMatches(task) {
     const result = await client.request(`/api/v1/reception/tasks/${task.id}/matches`);
@@ -420,16 +451,29 @@ function initialize() {
         row.status, row.lead_id || 'Not linked', actions];
       }));
     }
-    if (can('branch.read')) {
+    const branchSelect = $('preferred-branch');
+    try {
+      if (!can('branch.read')) throw new Error('Your session needs branch.read to load the preferred branch list.');
       const result = await client.request('/api/v1/branches/choices');
       branchChoices = result.items || [];
-      const select = $('preferred-branch');
-      const prior = select.value;
-      select.replaceChildren(new Option('-- Select --', ''));
-      branchChoices.forEach((branch) => select.add(new Option(branch.name, branch.id)));
-      if (branchChoices.some((branch) => branch.id === prior)) select.value = prior;
-      select.disabled = !branchChoices.length;
+      const prior = branchSelect.value;
+      branchSelect.replaceChildren(new Option('-- Select --', ''));
+      branchChoices.forEach((branch) => branchSelect.add(new Option(branch.name, branch.id)));
+      if (branchChoices.some((branch) => branch.id === prior)) branchSelect.value = prior;
+      branchSelect.disabled = !branchChoices.length;
       $('call-intake-form').querySelector('button[type="submit"]').disabled = !branchChoices.length;
+      $('preferred-branch-status').textContent = branchChoices.length
+        ? 'Choose the branch for this caller.'
+        : 'No branch profile is available yet. Save the current branch profile from Dashboard using branch.manage, then return here.';
+      if (!branchChoices.length) branchSelect.setCustomValidity('A preferred branch must be available before you can save this intake.');
+      else branchSelect.setCustomValidity('');
+    } catch (error) {
+      branchChoices = [];
+      branchSelect.replaceChildren(new Option('-- Select --', ''));
+      branchSelect.disabled = true;
+      $('call-intake-form').querySelector('button[type="submit"]').disabled = true;
+      $('preferred-branch-status').textContent = error.message || 'Could not load the authorized branch list.';
+      branchSelect.setCustomValidity('A preferred branch must be available before you can save this intake.');
     }
     if (can('registry.read')) {
       const horses = await client.request('/api/v1/horses?limit=100');
@@ -490,6 +534,13 @@ function initialize() {
     populateLeadChoices();
     $('lead-intake-select').disabled = !can('reception.read') || !intakeRows.length;
     $('lead-link-intake').disabled = !can('reception.read') || !intakeRows.length;
+    const canLink = can('lead.update') && can('reception.read') && leadRows.length > 0 && intakeRows.length > 0;
+    $('lead-link-target').disabled = !canLink;
+    $('lead-link-intake').disabled = !canLink;
+    $('lead-intake-link-form').querySelector('button[type="submit"]').disabled = !canLink;
+    $('lead-link-status').textContent = canLink
+      ? 'Choose a lead and an unlinked intake, then submit to record the link.'
+      : 'Linking needs at least one readable lead and one unlinked intake, plus lead.update and reception.read.';
     if (!can('lead.read')) $('lead-records').replaceChildren(element('p', 'This session needs lead.read to view the lead queue. Create and contact actions are checked separately by the server.'));
     if (!can('reception.read')) $('lead-status').textContent += ' reception.read is needed to view and link reception intakes.';
   }
@@ -798,14 +849,24 @@ function initialize() {
     else await window.p1Disconnect();
     message('Signed out.');
   }));
-  form('branch-form', async (body) => { await client.request('/api/v1/branches/current', { method: profile ? 'PATCH' : 'POST', body: { ...body, ...(profile ? { expected_version: profile.version } : {}) } }); await loadBranch(); message('Current-branch profile saved.'); });
+  form('branch-form', async (body) => {
+    const result = await client.request('/api/v1/branches/current', { method: profile ? 'PATCH' : 'POST',
+      body: { ...body, ...(profile ? { expected_version: profile.version } : {}) } });
+    profile = result; await loadBranch(); $('branch-status').textContent = 'Current-branch profile saved. The intake branch list can now use this name.';
+    if (can('lead.create') || can('reception.read') || can('call24.intake.create')) await loadLeadManagement();
+  });
   form('window-form', loadSchedule);
   form('resource-form', async (body) => { await client.request('/api/v1/dev/scheduling-resources', { method: 'POST', body: { ...body, resource_type: 'room' } }); await loadSchedule(); message('Synthetic local room created.'); });
   form('appointment-form', async (body) => { body.starts_at = iso(body.starts_at); body.ends_at = iso(body.ends_at); if (!body.lead_id) delete body.lead_id; await client.request('/api/v1/appointments', { method: 'POST', body }); await loadSchedule(); message('Appointment requested; it remains unconfirmed and creates no visit or clinical clearance.'); });
   $('call-intake-form').addEventListener('submit', (event) => {
     event.preventDefault();
     run(async () => {
+    const intakeForm = $('call-intake-form');
+    const normalizedPhone = normalizeMongolianPhone(intakeForm.elements.phone.value);
+    intakeForm.elements.phone.setCustomValidity(normalizedPhone ? '' : 'Enter +976 followed by exactly 8 digits.');
+    if (!intakeForm.reportValidity()) return;
     const body = values($('call-intake-form'));
+    body.phone = normalizedPhone;
     const createLead = body.create_lead;
     delete body.create_lead;
     const intakeDetails = {};
@@ -830,7 +891,9 @@ function initialize() {
   form('lead-form', async (body) => {
     if (!body.reception_task_id) delete body.reception_task_id;
     if (!body.horse_id) delete body.horse_id;
-    if (!body.contact_name && !body.phone && !body.summary) throw new Error('Enter at least a caller name, phone number or request summary.');
+    const normalizedPhone = normalizeMongolianPhone(body.phone);
+    if (!normalizedPhone) throw new Error('Enter a Mongolian phone number: +976 followed by exactly 8 digits.');
+    body.phone = normalizedPhone;
     await client.request('/api/v1/leads', { method: 'POST', body });
     $('lead-form').reset(); await loadLeadManagement(); message('Lead created. It remains separate from any appointment until staff links one.');
   });
@@ -849,6 +912,13 @@ function initialize() {
   $('lead-search').addEventListener('input', () => { if (can('lead.read')) run(loadLeadManagement); });
   $('lead-status-filter').addEventListener('change', () => { if (can('lead.read')) run(loadLeadManagement); });
   $('lead-overdue-filter').addEventListener('change', () => { if (can('lead.read')) run(loadLeadManagement); });
+  $('reception-intake-refresh').addEventListener('click', () => run(loadLeadManagement));
+  $('lead-queue-refresh').addEventListener('click', () => run(loadLeadManagement));
+  $('lead-timeline-load').addEventListener('click', () => run(async () => {
+    const lead = leadRows.find((row) => row.id === $('lead-timeline-lead').value);
+    if (!lead) throw new Error('Select a lead before loading its timeline.');
+    await showLeadTimeline(lead);
+  }));
   form('roster-practitioner-form', async (body) => { await client.request('/api/v1/roster/practitioners', { method: 'POST', body }); await loadSchedule(); message('Practitioner added to the local roster.'); });
   form('roster-qualification-form', async (body) => {
     const practitioner = body.practitioner_id; delete body.practitioner_id;

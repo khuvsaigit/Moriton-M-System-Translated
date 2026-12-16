@@ -150,10 +150,10 @@ if (isUatMode && isConfigured) {
     button.type = 'button'; button.className = 'btn btn-p'; button.style.width = '100%';
     button.textContent = 'Sign in to Moriton UAT'; button.addEventListener('click', () => signIn().catch(showError));
     const error = document.createElement('div'); error.id = 'uat-auth-error'; error.className = 'p1-api-status error';
-    const forgot = document.createElement('button'); forgot.type = 'button'; forgot.className = 'btn'; forgot.textContent = 'Forgot password?';
-    const forgotPanel = document.createElement('div'); forgotPanel.className = 'uat-forgot-panel'; forgotPanel.hidden = true;
+    const forgot = document.createElement('a'); forgot.href = '#forgot-password'; forgot.className = 'forgot-password-link'; forgot.textContent = 'Forgot password?';
+    const forgotPanel = document.createElement('div'); forgotPanel.id = 'forgot-password'; forgotPanel.className = 'uat-forgot-panel'; forgotPanel.hidden = true;
     forgotPanel.innerHTML = '<label>Username or email<input class="inp" name="username" autocomplete="username"></label><button type="button" class="btn" data-forgot-send>Send reset code</button><label>Code<input class="inp" name="code" autocomplete="one-time-code"></label><label>New password<input class="inp" name="password" type="password" autocomplete="new-password"></label><button type="button" class="btn btn-p" data-forgot-confirm>Set new password</button><div class="p1-api-status" role="status"></div>';
-    forgot.addEventListener('click', () => { forgotPanel.hidden = !forgotPanel.hidden; });
+    forgot.addEventListener('click', (event) => { event.preventDefault(); forgotPanel.hidden = !forgotPanel.hidden; });
     forgotPanel.querySelector('[data-forgot-send]').addEventListener('click', async () => {
       const username = forgotPanel.querySelector('[name="username"]').value.trim();
       const status = forgotPanel.querySelector('[role="status"]');

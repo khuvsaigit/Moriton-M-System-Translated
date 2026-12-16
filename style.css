@@ -209,6 +209,8 @@ input, select, textarea {
   color: var(--navy); box-shadow: 0 12px 32px rgba(0,0,0,.2);
 }
 .user-profile-popover[hidden] { display: none !important; }
+.forgot-password-link { display:block; width:fit-content; margin:10px auto 0; color:var(--navy); text-decoration:underline; font-size:12px; font-weight:800; }
+.forgot-password-link:hover { color:var(--orange-dark); }
 .profile-user-name { font-weight: 800; overflow-wrap: anywhere; }
 .profile-dialog { width: min(620px, calc(100vw - 28px)); max-height: 90vh; padding: 0; border: 0; border-radius: 16px; color: var(--navy); }
 .profile-dialog::backdrop { background: rgba(0,0,0,.55); }

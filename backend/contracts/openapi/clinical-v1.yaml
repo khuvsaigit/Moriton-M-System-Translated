@@ -44,6 +44,12 @@ paths:
                 - {$ref: '#/components/schemas/BranchProfileInput'}
                 - {$ref: '#/components/schemas/VersionCheck'}
       responses: {'200': {description: Profile updated with audit}, '403': {description: Local prototype unavailable}, '409': {description: Stale version}}
+  /branches/choices:
+    get:
+      operationId: listPreferredBranchChoices
+      security: [{sessionAuth: []}]
+      description: Returns named branch profiles visible to the signed-in actor's active branch.read memberships; branch-level row security still applies.
+      responses: {'200': {description: Branch choices available to this session}, '403': {description: branch.read required}}
   /contacts:
     get:
       operationId: searchContacts
@@ -344,7 +350,7 @@ paths:
     post:
       operationId: createReceptionTask
       security: [{sessionAuth: []}]
-      description: Manual reception tasks require reception.create. Call24 operator-entered intake records require call24.intake.create and do not provide direct Messenger or provider-file ingestion.
+      description: Manual reception tasks require reception.create. Operator-entered intake records require the existing call24.intake.create permission for compatibility; the user-facing workflow is provider-neutral and does not provide live provider ingestion.
       requestBody:
         required: true
         content:
@@ -576,6 +582,8 @@ components:
           type: object
           properties:
             branch_hint: {type: string, maxLength: 120}
+            caller_address: {type: string, maxLength: 240}
+            preferred_branch_id: {type: string, format: uuid, description: Must identify a registered branch available to the actor}
             province: {type: string, maxLength: 120}
             district: {type: string, maxLength: 120}
             preferred_at_local: {type: string, maxLength: 40, description: Local time as stated; no timezone conversion is made until the branch timezone is approved}

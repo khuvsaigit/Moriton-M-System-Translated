@@ -6,6 +6,7 @@ from uuid import UUID
 from django.db import connection
 from django.db.models import Q
 from django.utils.dateparse import parse_datetime
+from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
@@ -14,8 +15,8 @@ from rest_framework.views import APIView
 
 from .errors import api_error
 from .models import (
-    Appointment, ClinicalNote, Contact, Horse, HorseIdentifier, Lead, PhysicalMedicationIssue, Practitioner, Prescription,
-    PrescriptionLine, ReceptionTask, ScheduleResource, Visit,
+    Appointment, BranchProfile, ClinicalNote, Contact, Horse, HorseIdentifier, Lead, PhysicalMedicationIssue,
+    Practitioner, Prescription, PrescriptionLine, ReceptionTask, ScheduleResource, ServiceMembership, Visit,
 )
 from .pharmacy import (
     create_charge_source, create_draft_prescription, record_administration,
@@ -459,12 +460,12 @@ class ReceptionTaskListCreateView(APIView):
         intake_details = data.get("intake_details", {})
         if not isinstance(intake_details, dict):
             raise ValidationError({"intake_details": "Provide an object of supported optional call details."})
-        allowed_details = {"branch_hint", "province", "district", "preferred_at_local", "requested_service",
+        allowed_details = {"branch_hint", "caller_address", "province", "district", "preferred_branch_id", "preferred_at_local", "requested_service",
                            "horse_reference", "call_occurred_at_local"}
         if set(intake_details) - allowed_details:
             raise ValidationError({"intake_details": "Unsupported call detail fields were supplied."})
         cleaned_details = {}
-        limits = {"branch_hint": 120, "province": 120, "district": 120,
+        limits = {"branch_hint": 120, "caller_address": 240, "province": 120, "district": 120,
                   "requested_service": 160, "horse_reference": 240,
                   "preferred_at_local": 40, "call_occurred_at_local": 40}
         for key, limit in limits.items():
@@ -473,12 +474,29 @@ class ReceptionTaskListCreateView(APIView):
                 raise ValidationError({f"intake_details.{key}": f"Maximum length is {limit}."})
             if value:
                 cleaned_details[key] = value
+        preferred_branch_id = intake_details.get("preferred_branch_id")
+        if source == "call24_operator":
+            preferred_branch = _uuid(preferred_branch_id, "intake_details.preferred_branch_id")
+            now = timezone.now()
+            membership = ServiceMembership.objects.filter(
+                organization_id=scope.organization_id, branch_id=preferred_branch,
+                actor_id=scope.actor_id, active=True,
+            ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now)).first()
+            if membership is None or "branch.read" not in (membership.permissions or []):
+                raise PermissionDenied("Choose a branch available to your active branch.read memberships.")
+            with scoped_atomic(scope.organization_id, preferred_branch):
+                registered_branch = BranchProfile.objects.filter(
+                    organization_id=scope.organization_id, branch_id=preferred_branch,
+                ).first()
+            if registered_branch is None:
+                raise ValidationError({"intake_details.preferred_branch_id": "Choose a registered branch."})
+            cleaned_details["preferred_branch_id"] = str(preferred_branch)
         for key in ("preferred_at_local", "call_occurred_at_local"):
             value = str(intake_details.get(key, "")).strip()
             if value:
                 cleaned_details[key] = value
         if source == "call24_operator" and not str(data.get("phone", "")).strip():
-            raise ValidationError({"phone": "A caller phone number is required for a Call24 operator intake."})
+            raise ValidationError({"phone": "A caller phone number is required for this intake."})
         with scoped_atomic(scope.organization_id, scope.branch_id):
             task = create_manual_reception_task(
                 organization_id=scope.organization_id, branch_id=scope.branch_id,

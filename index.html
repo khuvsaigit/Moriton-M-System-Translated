@@ -34,14 +34,14 @@
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
 
 <!-- Shared UAT has a deployment-provided Cognito config and never loads Firebase. -->
-<script src="uat-config.js?v=uat1"></script>
+<script src="uat-config.js?v=uat2"></script>
 <script type="module">
   const localDemo = new URLSearchParams(location.search).get('localDemo') === '1';
   window.MORITON_UAT_MODE = !localDemo;
   if (localDemo) import('./firebase.js?v=20261127-r8-p1-pharmacy');
 </script>
 
-<link rel="stylesheet" href="style.css?v=20261127-r8-p1-pharmacy">
+<link rel="stylesheet" href="style.css?v=20261216-leads-profile">
 <link rel="stylesheet" href="backend-workbench.css?v=20261127-r8-p1-pharmacy">
 </head>
 <body>
@@ -80,6 +80,27 @@
      APP
      ============================================================ -->
 <div id="app" style="display:none">
+  <dialog class="profile-dialog" id="profile-dialog">
+    <form method="dialog" class="profile-dialog-head"><strong>My profile</strong><button class="btn btn-sm" aria-label="Close">Close</button></form>
+    <div class="profile-dialog-body">
+      <div class="p1-api-status" id="profile-status" role="status" aria-live="polite"></div>
+      <form id="profile-details-form" class="fg r2">
+        <div class="fld"><label>First name</label><input class="inp" name="given_name" autocomplete="given-name"></div>
+        <div class="fld"><label>Middle name</label><input class="inp" name="middle_name"></div>
+        <div class="fld"><label>Last name</label><input class="inp" name="family_name" autocomplete="family-name"></div>
+        <div class="fld"><label>Phone number</label><input class="inp" name="phone_number" type="tel" autocomplete="tel"></div>
+        <button class="btn btn-p" type="submit">Save profile</button>
+      </form>
+      <form id="profile-verify-form" class="fg r2" hidden><p class="muted">Enter the verification code sent to the updated phone number.</p><div class="fld"><label>Phone verification code</label><input class="inp" name="code" autocomplete="one-time-code"></div><button class="btn" type="submit">Verify phone</button></form>
+      <hr>
+      <form id="profile-password-form" class="fg">
+        <strong>Change password</strong>
+        <div class="fld"><label>Current password</label><input class="inp" name="previous_password" type="password" autocomplete="current-password" required></div>
+        <div class="fld"><label>New password</label><input class="inp" name="proposed_password" type="password" autocomplete="new-password" required minlength="8"></div>
+        <button class="btn" type="submit">Update password</button>
+      </form>
+    </div>
+  </dialog>
 
   <!-- HEADER -->
   <div class="hdr">
@@ -94,10 +115,14 @@
       <div class="hdr-stat"><div class="hdr-stat-n" id="hs-t">0</div><div class="hdr-stat-l">Today</div></div>
       <div class="hdr-stat"><div class="hdr-stat-n" id="hs-n">0</div><div class="hdr-stat-l">Total</div></div>
     </div>
-    <button type="button" class="hdr-logout" onclick="logout()" title="Log out">
-      <span class="hdr-logout-em">⏻</span>
-      <span class="hdr-logout-tx">Log out</span>
-    </button>
+    <div class="profile-menu">
+      <button type="button" class="user-profile-button" id="profile-menu-toggle" aria-label="User profile" aria-expanded="false">👤</button>
+      <div class="user-profile-popover" id="profile-popover" hidden>
+        <div class="profile-user-name" id="profile-user-name">Signed-in user</div>
+        <button type="button" class="btn btn-sm" id="profile-open">Profile and password</button>
+        <button type="button" class="btn btn-sm" id="profile-logout">Log out</button>
+      </div>
+    </div>
   </div>
 
   <!-- BODY -->
@@ -121,6 +146,7 @@
       </div>
       <div class="sb-section">Records</div>
       <div class="sb-list">
+        <div class="ni" data-page="leads" hidden><div class="ni-icon">📞</div><div class="ni-label">Calling patient intake</div></div>
         <div class="ni" data-page="finance"><div class="ni-icon">💰</div><div class="ni-label">Accountant / Finance</div><span class="ni-badge b-g" id="bdg-f">0</span></div>
         <div class="ni" data-page="history"><div class="ni-icon">📋</div><div class="ni-label">History</div></div>
         <div class="ni" data-page="timesheet"><div class="ni-icon">🕒</div><div class="ni-label">Timesheet</div></div>
@@ -395,7 +421,7 @@
           <div class="row" style="justify-content:flex-end;margin:8px 0"><button type="button" class="btn btn-sm btn-p" id="api-refresh-visits">Refresh visits</button></div>
           <div id="api-visit-records" class="wb-table-wrap"></div>
           <div class="ch" style="margin-top:16px">Reception requests <span class="ch-r" id="api-reception-count">0</span></div>
-          <p class="muted">Unlinked Messenger/Call24 requests can be reviewed here after the approved integration delivers them.</p>
+          <p class="muted">Unlinked incoming requests can be reviewed here after the approved integration delivers them.</p>
           <div id="api-reception-records" class="wb-table-wrap"></div>
         </div>
 
@@ -911,48 +937,60 @@
       </section>
 
       <section class="page" id="page-leads"><div class="wb-page" id="leads" hidden>
-        <div class="ph"><div class="ph-l"><div class="ph-title">Lead management and call intake</div>
-          <div class="ph-sub">Keep every call intake separate, link reviewed intakes to a customer journey, and track contact history.</div></div></div>
+        <div class="ph"><div class="ph-l"><div class="ph-title">Calling patient intake data management</div></div></div>
         <div id="lead-management-area" hidden>
-          <div class="wb-warning">Lead lifecycle labels are proposed in the client flow. Confirm operational rules, due times and closure reasons with Moriton before production use. Similar names or phone numbers never cause automatic merges.</div>
-          <div class="card" id="call-intake-card" hidden><div class="ch">Call24 operator intake</div>
-            <p class="muted">Save each answered call as its own intake. Submission time and operator identity are recorded by the API. This manual form does not connect to Messenger or ingest a provider file.</p>
+          <div class="lead-workflow-nav" role="tablist" aria-label="Calling patient workflows">
+            <button type="button" class="lead-workflow-tab active" data-lead-step-button="intake">Calling patient details</button>
+            <button type="button" class="lead-workflow-tab" data-lead-step-button="create" id="lead-create-step-tab">Create Lead</button>
+            <button type="button" class="lead-workflow-tab" data-lead-step-button="contact">Record Contact Attempt</button>
+            <button type="button" class="lead-workflow-tab" data-lead-step-button="queue">Lead Queue</button>
+            <button type="button" class="lead-workflow-tab" data-lead-step-button="link">Link Intake</button>
+            <button type="button" class="lead-workflow-tab" data-lead-step-button="timeline">Lead Timeline</button>
+          </div>
+          <div class="lead-workflow-step" data-lead-step="intake">
+          <div class="card" id="call-intake-card" hidden><div class="ch">Calling patient details</div>
+            <p class="muted">Fill caller details</p>
             <form id="call-intake-form" class="fg r3 wb-form">
               <div class="fld"><label>Caller phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" required></div>
               <div class="fld"><label>Caller name (if available)</label><input class="inp" name="customer_name" maxlength="200"></div>
-              <div class="fld"><label>Branch/location (if known)</label><input class="inp" name="branch_hint" maxlength="120"></div>
+              <div class="fld"><label>Caller's address</label><input class="inp" name="caller_address" maxlength="240"></div>
+              <div class="fld"><label>Preferred Branch *</label><select class="inp" name="preferred_branch_id" id="preferred-branch" required><option value="">-- Select --</option></select></div>
               <div class="fld"><label>Province</label><input class="inp" name="province" maxlength="120"></div>
               <div class="fld"><label>District</label><input class="inp" name="district" maxlength="120"></div>
-              <div class="fld"><label>Preferred appointment date/time as caller stated (branch timezone pending)</label><input class="inp" name="preferred_at_local" type="datetime-local"></div>
+              <div class="fld"><label>Preferred appointment date/time</label><input class="inp" name="preferred_at_local" type="datetime-local"></div>
               <div class="fld"><label>Requested service</label><input class="inp" name="requested_service" maxlength="160"></div>
               <div class="fld"><label>Horse name or registration number (if known)</label><input class="inp" name="horse_reference" maxlength="240"></div>
-              <div class="fld"><label>Call date/time as locally recorded (timezone pending)</label><input class="inp" name="call_occurred_at_local" type="datetime-local"></div>
               <div class="fld"><label>Call reason / notes</label><textarea class="inp" name="summary" maxlength="4000" rows="3"></textarea></div>
-              <div class="wb-form-actions"><button class="btn btn-p" type="submit">Save Call24 intake</button></div>
+              <div class="fld" id="lead-create-choice-field"><label>Create Lead</label><select class="inp" name="create_lead"><option value="later" selected>Later</option><option value="now">Now</option></select></div>
+              <div id="call-intake-validation" class="p1-api-status error" role="alert" hidden></div>
+              <div class="wb-form-actions"><button class="btn btn-p" type="submit">Save details</button></div>
             </form>
           </div>
           <div class="card" id="reception-intake-record-area" hidden><div class="ch">Call intake queue</div>
-            <p class="muted">These are individual reception intake records. A receptionist decides whether to create or link a lead; matching suggestions never merge or cancel records automatically.</p>
             <div id="reception-intake-records" class="wb-table-wrap"></div>
             <div id="reception-match-review" class="wb-table-wrap" aria-live="polite"></div>
           </div>
-          <div class="wb-grid wb-schedule-setup">
-            <div class="card"><div class="ch">Create lead</div>
+          </div>
+          <div class="lead-workflow-step" data-lead-step="create" hidden>
+            <div class="card"><div class="ch">Create Lead</div>
               <form id="lead-form" class="fg r2 wb-form">
                 <div class="fld"><label>Caller / contact name</label><input class="inp" name="contact_name" maxlength="200"></div>
-                <div class="fld"><label>Phone number</label><input class="inp" name="phone" maxlength="32"></div>
+                <div class="fld"><label>Phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" required></div>
                 <div class="fld"><label>Requested service</label><input class="inp" name="requested_service" maxlength="160"></div>
                 <div class="fld"><label>Request type</label><select class="inp" name="request_type"><option value="UNCLASSIFIED">Unclassified</option><option value="GENERAL_ENQUIRY">General enquiry</option><option value="PRICE_ENQUIRY">Price enquiry</option><option value="ROUTINE_APPOINTMENT">Routine appointment</option><option value="WALK_IN">Walk-in</option><option value="EMERGENCY">Emergency</option><option value="FIELD_VISIT">Field visit</option><option value="INPATIENT">Potential inpatient admission</option><option value="SURGERY_SPECIALIST">Surgery / specialist enquiry</option></select></div>
                 <div class="fld"><label>Existing horse, if staff has confirmed a match</label><select class="inp" name="horse_id" id="lead-horse-select"><option value="">No horse linked yet</option></select></div>
                 <div class="fld"><label>Reception intake to link</label><select class="inp" name="reception_task_id" id="lead-intake-select"><option value="">Create without linked intake</option></select></div>
-                <div class="fld"><label>Request summary</label><textarea class="inp" name="summary" maxlength="4000" rows="3"></textarea></div>
+                <div class="fld"><label>Request summary *</label><textarea class="inp" name="summary" maxlength="4000" rows="3" required></textarea></div>
+                <div id="lead-form-validation" class="p1-api-status error" role="alert" hidden></div>
                 <div class="wb-form-actions"><button class="btn btn-p" type="submit">Create lead</button></div>
               </form>
             </div>
-            <div class="card"><div class="ch">Record contact attempt</div>
+          </div>
+          <div class="lead-workflow-step" data-lead-step="contact" hidden>
+            <div class="card"><div class="ch">Record Contact Attempt</div>
               <form id="lead-activity-form" class="fg r2 wb-form">
                 <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-activity-lead" required></select></div>
-                <div class="fld"><label>Contact channel</label><select class="inp" name="channel" required><option value="phone">Phone</option><option value="messenger">Messenger</option><option value="sms">SMS</option><option value="email">Email</option><option value="in_person">In person</option><option value="other">Other</option></select></div>
+                <div class="fld"><label>Contact channel</label><select class="inp" name="channel" required><option value="phone">Phone</option><option value="messenger">Messaging app</option><option value="sms">SMS</option><option value="email">Email</option><option value="in_person">In person</option><option value="other">Other</option></select></div>
                 <div class="fld"><label>Outcome</label><input class="inp" name="outcome" maxlength="80" required></div>
                 <div class="fld"><label>Next action</label><input class="inp" name="next_action" maxlength="240"></div>
                 <div class="fld"><label>Notes</label><textarea class="inp" name="notes" maxlength="4000" rows="3"></textarea></div>
@@ -961,18 +999,24 @@
               </form>
             </div>
           </div>
-          <div class="card"><div class="ch">Reception leads</div>
+          <div class="lead-workflow-step" data-lead-step="queue" hidden>
+          <div class="card"><div class="ch">Lead Queue</div>
             <div class="fg r3 wb-change-fields"><div class="fld"><label>Search name, phone, service or notes</label><input class="inp" id="lead-search" type="search"></div><div class="fld"><label>Filter status</label><select class="inp" id="lead-status-filter"><option value="">All statuses</option></select></div><div class="fld"><label>Follow-up</label><select class="inp" id="lead-overdue-filter"><option value="">All leads</option><option value="true">Overdue only</option></select></div></div>
             <div id="lead-assignee-note" class="muted"></div>
             <div id="lead-status" class="p1-api-status" role="status" aria-live="polite"></div>
             <div id="lead-records" class="wb-table-wrap"></div>
           </div>
-          <form id="lead-intake-link-form" class="card fg r2 wb-form"><div class="ch">Link another receptionist intake</div>
+          </div>
+          <div class="lead-workflow-step" data-lead-step="link" hidden>
+          <form id="lead-intake-link-form" class="card fg r2 wb-form"><div class="ch">Link another intake</div>
             <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-link-target" required></select></div>
             <div class="fld"><label>Unlinked intake</label><select class="inp" name="reception_task_id" id="lead-link-intake" required></select></div>
             <div class="wb-form-actions"><button class="btn" type="submit">Link intake</button></div>
           </form>
-          <div class="card"><div class="ch">Lead timeline</div><div id="lead-timeline" class="wb-table-wrap">Select “View timeline” on a lead.</div></div>
+          </div>
+          <div class="lead-workflow-step" data-lead-step="timeline" hidden>
+            <div class="card"><div class="ch">Lead Timeline</div><div id="lead-timeline" class="wb-table-wrap">Select “View timeline” from the lead queue.</div></div>
+          </div>
         </div>
       </div></section>
 
@@ -1541,7 +1585,7 @@
           <div class="ph-sub">Connect to the opted-in local Clinical API to show workflows allowed by the server.</div></div></div>
         <div class="card wb-warning">
           <div class="ch">Synthetic data only</div>
-          <p>This development workbench uses the new Clinical API. It does not connect to Firebase, Call24 Messenger or Odoo. Do not enter client or patient data.</p>
+          <p>This development workbench uses the new Clinical API. It does not connect to legacy data stores or external provider channels. Do not enter client or patient data.</p>
         </div>
 
       </div>
@@ -2082,7 +2126,7 @@
 
 <div id="print-area"></div>
 
-<script src="app.js?v=20261127-r8-p1-pharmacy"></script>
+<script src="app.js?v=20261216-leads-profile"></script>
 <script src="lab.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="pharmacy.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="timesheet.js?v=20261127-r8-p1-pharmacy"></script>
@@ -2090,8 +2134,8 @@
 <script>
   if (new URLSearchParams(location.search).get('localDemo') === '1') document.write('<script src="dashboard-backend-demo.js?v=20261127-r8-p1-pharmacy"><\/script>');
 </script>
-<script type="module" src="p1-ui.mjs?v=20261127-r8-p1-pharmacy"></script>
-<script type="module" src="uat-auth.mjs?v=uat1"></script>
+<script type="module" src="p1-ui.mjs?v=20261216-leads-profile"></script>
+<script type="module" src="uat-auth.mjs?v=uat2"></script>
 
 <!-- PWA: service worker бүртгэх, автомат шинэчлэлт, суулгах товч -->
 <script>

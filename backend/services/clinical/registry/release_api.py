@@ -28,6 +28,34 @@ def require_local_prototype():
         raise PermissionDenied("This prototype requires an opted-in local environment; client policy is pending.")
 
 
+def _authorized_branch_choices(scope):
+    """List named branch profiles visible under this actor's branch-scoped RLS context."""
+    now = timezone.now()
+    with scoped_atomic(scope.organization_id, scope.branch_id):
+        memberships = list(ServiceMembership.objects.filter(
+            organization_id=scope.organization_id, actor_id=scope.actor_id, active=True,
+        ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now)).order_by("branch_id"))
+    choices = []
+    seen = set()
+    for membership in memberships:
+        if membership.branch_id in seen or "branch.read" not in (membership.permissions or []):
+            continue
+        seen.add(membership.branch_id)
+        with scoped_atomic(scope.organization_id, membership.branch_id):
+            branch = BranchProfile.objects.filter(
+                organization_id=scope.organization_id, branch_id=membership.branch_id,
+            ).first()
+        if branch:
+            choices.append({"id": str(branch.branch_id), "name": branch.display_name, "code": branch.code})
+    return choices
+
+
+class BranchChoiceListView(APIView):
+    def get(self, request):
+        scope = _scope(request, "branch.read")
+        return Response({"items": _authorized_branch_choices(scope)})
+
+
 class WindowInput(serializers.Serializer):
     # Require an offset rather than interpreting an unspecified source timezone.
     starts_at = serializers.CharField(max_length=80)
@@ -543,6 +571,10 @@ class LeadListCreateView(APIView):
                     service = str(task.intake_details.get("requested_service", ""))
                 if not source:
                     source = task.source
+            if not phone:
+                raise ValidationError({"phone": "A phone number is required to create a lead."})
+            if not summary:
+                raise ValidationError({"summary": "A request summary is required to create a lead."})
             if not source:
                 source = "manual"
             row = Lead.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,

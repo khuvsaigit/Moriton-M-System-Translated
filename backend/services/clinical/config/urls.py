@@ -24,7 +24,7 @@ from registry.api import (
 from registry.dev_auth import LocalCsrfView, LocalDemoScheduleResourceView, LocalMockSessionView
 from registry.internal_events import LocalCall24EventView
 from registry.release_api import (
-    AuditListView, ContactListView, CurrentBranchView, CurrentSessionView, LeadAssigneeListView, RegistrationIntakeCreateView,
+    AuditListView, BranchChoiceListView, ContactListView, CurrentBranchView, CurrentSessionView, LeadAssigneeListView, RegistrationIntakeCreateView,
     HorsePartiesView, LeadActivityListCreateView, LeadIntakeLinkView, LeadListCreateView,
     LeadUpdateView, RosterEntryCreateView, RosterPractitionerCreateView, RosterReadView,
 )
@@ -33,6 +33,7 @@ from registry.screening_api import ScreeningAnswerCreateView, ScreeningFormListV
 urlpatterns = [
     path("api/v1/session", CurrentSessionView.as_view()),
     path("api/v1/branches/current", CurrentBranchView.as_view()),
+    path("api/v1/branches/choices", BranchChoiceListView.as_view()),
     path("api/v1/contacts", ContactListView.as_view()),
     path("api/v1/registration-intakes", RegistrationIntakeCreateView.as_view()),
     path("api/v1/horses/<uuid:horse_id>/parties", HorsePartiesView.as_view()),

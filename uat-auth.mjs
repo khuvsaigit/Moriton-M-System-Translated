@@ -42,6 +42,9 @@ if (isUatMode && isConfigured) {
     throw new Error('Cognito hosted UI domain must be an HTTPS origin.');
   }
   const authDomain = domainUrl.origin;
+  const cognitoRegion = new URL(config.issuer).hostname.split('.')[1];
+  if (!cognitoRegion) throw new Error('Could not determine the configured Cognito region.');
+  const identityEndpoint = `https://cognito-idp.${cognitoRegion}.amazonaws.com/`;
   const redirect = new URL(config.redirectUri, location.href);
   if (redirect.origin !== location.origin || redirect.pathname !== location.pathname) {
     throw new Error('Cognito redirect URI must point to this same UAT frontend page.');
@@ -56,7 +59,8 @@ if (isUatMode && isConfigured) {
     const challenge = await sha256(verifier);
     const url = new URL('/oauth2/authorize', authDomain);
     url.search = new URLSearchParams({ response_type: 'code', client_id: config.clientId,
-      redirect_uri: config.redirectUri, scope: (config.scopes || ['openid', 'email']).join(' '),
+      redirect_uri: config.redirectUri,
+      scope: [...new Set([...(config.scopes || ['openid', 'email']), 'aws.cognito.signin.user.admin'])].join(' '),
       code_challenge_method: 'S256', code_challenge: challenge, state }).toString();
     location.assign(url);
   }
@@ -86,6 +90,33 @@ if (isUatMode && isConfigured) {
     if (!accessToken || Date.now() >= expiresAt - 30000) throw new Error('Your UAT sign-in has expired. Sign in again.');
     return accessToken;
   }
+  async function identityCall(operation, payload) {
+    const response = await fetch(identityEndpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/x-amz-json-1.1',
+        'X-Amz-Target': `AWSCognitoIdentityProviderService.${operation}` },
+      body: JSON.stringify(payload), credentials: 'omit', cache: 'no-store', redirect: 'error',
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.message || 'The identity provider could not complete this request.');
+    return result;
+  }
+  async function getProfile() { return identityCall('GetUser', { AccessToken: await getAccessToken() }); }
+  async function updateProfile(attributes) {
+    const UserAttributes = Object.entries(attributes).map(([Name, Value]) => ({ Name, Value }));
+    return identityCall('UpdateUserAttributes', { AccessToken: await getAccessToken(), UserAttributes });
+  }
+  async function verifyPhone(code) {
+    return identityCall('VerifyUserAttribute', { AccessToken: await getAccessToken(), AttributeName: 'phone_number', Code: code });
+  }
+  async function changePassword(previousPassword, proposedPassword) {
+    return identityCall('ChangePassword', { AccessToken: await getAccessToken(), PreviousPassword: previousPassword, ProposedPassword: proposedPassword });
+  }
+  async function forgotPassword(username) {
+    return identityCall('ForgotPassword', { ClientId: config.clientId, Username: username });
+  }
+  async function confirmForgotPassword(username, code, password) {
+    return identityCall('ConfirmForgotPassword', { ClientId: config.clientId, Username: username, ConfirmationCode: code, Password: password });
+  }
   function signOut() {
     accessToken = ''; expiresAt = 0;
     const url = new URL('/logout', authDomain);
@@ -93,7 +124,7 @@ if (isUatMode && isConfigured) {
     location.assign(url);
   }
 
-  window.moritonUatAuth = { getAccessToken, signOut };
+  window.moritonUatAuth = { getAccessToken, signOut, getProfile, updateProfile, verifyPhone, changePassword, forgotPassword, confirmForgotPassword };
   document.addEventListener('DOMContentLoaded', async () => {
     const form = document.querySelector('#login .login-form');
     if (!form) return;
@@ -105,9 +136,38 @@ if (isUatMode && isConfigured) {
     button.type = 'button'; button.className = 'btn btn-p'; button.style.width = '100%';
     button.textContent = 'Sign in to Moriton UAT'; button.addEventListener('click', () => signIn().catch(showError));
     const error = document.createElement('div'); error.id = 'uat-auth-error'; error.className = 'p1-api-status error';
-    form.append(notice, button, error);
+    const forgot = document.createElement('button'); forgot.type = 'button'; forgot.className = 'btn'; forgot.textContent = 'Forgot password?';
+    const forgotPanel = document.createElement('div'); forgotPanel.className = 'uat-forgot-panel'; forgotPanel.hidden = true;
+    forgotPanel.innerHTML = '<label>Username or email<input class="inp" name="username" autocomplete="username"></label><button type="button" class="btn" data-forgot-send>Send reset code</button><label>Code<input class="inp" name="code" autocomplete="one-time-code"></label><label>New password<input class="inp" name="password" type="password" autocomplete="new-password"></label><button type="button" class="btn btn-p" data-forgot-confirm>Set new password</button><div class="p1-api-status" role="status"></div>';
+    forgot.addEventListener('click', () => { forgotPanel.hidden = !forgotPanel.hidden; });
+    forgotPanel.querySelector('[data-forgot-send]').addEventListener('click', async () => {
+      const username = forgotPanel.querySelector('[name="username"]').value.trim();
+      const status = forgotPanel.querySelector('[role="status"]');
+      if (!username) { status.textContent = 'Enter the username or email for your account.'; return; }
+      try { await forgotPassword(username); status.textContent = 'If the account is eligible, a reset code has been sent.'; }
+      catch { status.textContent = 'If the account is eligible, a reset code has been sent. Check the username and try again if no code arrives.'; }
+    });
+    forgotPanel.querySelector('[data-forgot-confirm]').addEventListener('click', async () => {
+      const username = forgotPanel.querySelector('[name="username"]').value.trim();
+      const code = forgotPanel.querySelector('[name="code"]').value.trim();
+      const password = forgotPanel.querySelector('[name="password"]').value;
+      const status = forgotPanel.querySelector('[role="status"]');
+      try { await confirmForgotPassword(username, code, password); status.textContent = 'Password reset complete. Sign in with the new password.'; }
+      catch (cause) { status.textContent = cause.message || 'Could not reset the password. Check the code and password requirements.'; }
+    });
+    form.append(notice, button, forgot, forgotPanel, error);
     const uatStyles = document.createElement('style');
-    uatStyles.textContent = '#sb [data-page]:not([data-page="leads"]),#drawer [data-page]:not([data-page="leads"]){display:none!important}.main>.page:not(#page-leads){display:none!important}.p1-api-connection{display:none!important}';
+    uatStyles.textContent = [
+      '.p1-api-connection{display:none!important}',
+      '#page-dashboard>:not(#branch){display:none!important}',
+      '#page-waiting>:not(#api-waiting-area){display:none!important}',
+      '#page-waiting #legacy-waiting-view{display:none!important}',
+      '#page-exam>.exam-wrap{display:none!important}',
+      '#page-planned>:not(#appointments){display:none!important}',
+      '#page-history>:not(#audit){display:none!important}',
+      '#page-pharmacy #legacy-pharmacy-view{display:none!important}',
+      '#page-leads .p1-api-connection{display:none!important}',
+    ].join('');
     document.head.append(uatStyles);
     try {
       if (await finishRedirect()) {

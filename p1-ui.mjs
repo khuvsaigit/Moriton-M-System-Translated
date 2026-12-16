@@ -188,6 +188,7 @@ function initialize() {
     $('appointments').hidden = !can('appointment.read') && !can('appointment.request') && !can('roster.read');
     $('lead-management-area').hidden = !canLeads;
     $('call-intake-card').hidden = !can('call24.intake.create');
+    $('lead-create-choice-field').hidden = !can('lead.create');
     $('reception-intake-record-area').hidden = !can('reception.read');
     $('audit').hidden = !can('audit.read');
     const pharmacyAllowed = can('pharmacy.read') || can('pharmacy.prescribe');
@@ -215,6 +216,31 @@ function initialize() {
         item.hidden = allowed ? item.dataset.p1OriginalHidden === '1' : true;
       }
     }
+    if (window.moritonUatAuth) {
+      const uatPageRules = {
+        dashboard: ['branch.read'], register: ['registry.create', 'registry.read'],
+        waiting: ['visit.read'], exam: ['screening.read', 'screening.review.read', 'clinical_note.draft.write'],
+        planned: ['appointment.read', 'appointment.request', 'roster.read'],
+        pharmacy: ['pharmacy.read', 'pharmacy.prescribe'], leads: ['lead.read', 'lead.create', 'lead.update', 'lead.activity.create', 'reception.read', 'reception.create', 'call24.intake.create'],
+        history: ['audit.read'],
+      };
+      for (const [page, permissions] of Object.entries(uatPageRules)) {
+        const allowed = permissions.some((permission) => can(permission));
+        const pageNode = $(`page-${page}`);
+        if (pageNode) pageNode.hidden = !allowed;
+        for (const item of document.querySelectorAll(`[data-page="${page}"]`)) item.hidden = !allowed;
+      }
+      for (const page of ['inpatient', 'timesheet', 'lab', 'review', 'finance', 'kpi', 'report', 'admin']) {
+        const pageNode = $(`page-${page}`); if (pageNode) pageNode.hidden = true;
+        document.querySelectorAll(`[data-page="${page}"]`).forEach((item) => { item.hidden = true; });
+      }
+      document.querySelectorAll('#sb .sb-section:not(.p1-nav-group),#drawer .sb-section:not(.p1-nav-group)').forEach((heading) => {
+        const list = heading.nextElementSibling;
+        if (!list?.classList.contains('sb-list')) return;
+        const hasVisible = [...list.querySelectorAll('.ni')].some((item) => !item.hidden);
+        heading.hidden = !hasVisible; list.hidden = !hasVisible;
+      });
+    }
     for (const item of document.querySelectorAll('[data-page="leads"]')) item.hidden = !canLeads;
     for (const [id, permission] of [['branch-form', 'branch.manage'],
       ['resource-form', 'demo.resource.create'], ['appointment-form', 'appointment.request'],
@@ -222,6 +248,21 @@ function initialize() {
       ['lead-activity-form', 'lead.activity.create'], ['lead-intake-link-form', 'lead.update']]) $(id).hidden = !can(permission);
     $('lead-activity-form').hidden = !can('lead.activity.create') || !can('lead.read');
     $('lead-intake-link-form').hidden = !can('lead.update') || !can('lead.read') || !can('reception.read');
+    const leadStepAccess = {
+      intake: can('call24.intake.create') || can('reception.read'),
+      create: can('lead.create'),
+      contact: can('lead.activity.create') && can('lead.read'),
+      queue: can('lead.read'),
+      link: can('lead.update') && can('lead.read') && can('reception.read'),
+      timeline: can('lead.read'),
+    };
+    for (const [step, allowed] of Object.entries(leadStepAccess)) {
+      const tab = document.querySelector(`[data-lead-step-button="${step}"]`);
+      const view = document.querySelector(`[data-lead-step="${step}"]`);
+      tab.hidden = !allowed;
+      view.dataset.leadDenied = String(!allowed);
+    }
+    if (!leadStepAccess[activeLeadStep]) showLeadStep(Object.keys(leadStepAccess).find((step) => leadStepAccess[step]) || 'intake');
     window.p1OriginalRegistrationReady?.();
   }
   function restoreLegacyMenus() {
@@ -283,7 +324,42 @@ function initialize() {
     NOT_PROCEEDING: 'Customer not proceeding', REFERRED: 'Referred elsewhere', CANCELLED: 'Appointment cancelled',
     NO_SHOW: 'No-show', EMERGENCY: 'Emergency escalated', INPATIENT: 'Admitted as inpatient',
   };
-  let leadRows = [], intakeRows = [], receptionRows = [], horseRows = [], leadEditableChoices = [], leadAssignees = [];
+  let leadRows = [], intakeRows = [], receptionRows = [], horseRows = [], leadEditableChoices = [], leadAssignees = [], branchChoices = [];
+  let activeLeadStep = 'intake';
+  function showLeadStep(step) {
+    activeLeadStep = step;
+    document.querySelectorAll('[data-lead-step]').forEach((view) => { view.hidden = view.dataset.leadStep !== step || view.dataset.leadDenied === 'true'; });
+    document.querySelectorAll('[data-lead-step-button]').forEach((tab) => {
+      const active = tab.dataset.leadStepButton === step;
+      tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active));
+    });
+  }
+  function displayIntakeSource(source) {
+    if (source === 'call24_operator' || source === 'caller_operator' || source === 'manual_operator') return 'Operator-entered intake';
+    if (source === 'call24' || source === 'external_provider') return 'Imported intake';
+    return source || 'Manual intake';
+  }
+  function prefillLeadFromIntake(task) {
+    const form = $('lead-form');
+    form.elements.contact_name.value = task.customer_name || '';
+    form.elements.phone.value = task.phone || '';
+    form.elements.requested_service.value = task.intake_details?.requested_service || '';
+    form.elements.summary.value = task.summary || '';
+    form.elements.request_type.value = 'UNCLASSIFIED';
+    $('lead-intake-select').value = task.id;
+    $('lead-form-validation').hidden = true;
+    showLeadStep('create');
+    const missing = [];
+    if (!form.elements.phone.value.trim()) missing.push('Phone number');
+    if (!form.elements.summary.value.trim()) missing.push('Request summary');
+    if (missing.length) {
+      const alert = $('lead-form-validation');
+      alert.textContent = `Please complete the required field${missing.length > 1 ? 's' : ''}: ${missing.join(' and ')}.`;
+      alert.hidden = false;
+      window.alert(alert.textContent);
+      form.elements[missing[0] === 'Phone number' ? 'phone' : 'summary'].focus();
+    }
+  }
   function populateLeadChoices() {
     const list = leadRows || [];
     const appointmentLead = $('appointment-lead');
@@ -296,7 +372,7 @@ function initialize() {
       const select = $(id); if (select) options(select, list, (row) => `${row.contact_name || 'Unnamed contact'} · ${row.phone || row.id.slice(0, 8)} · ${leadStatusLabels[row.status] || row.status}`);
     }
     for (const id of ['lead-intake-select', 'lead-link-intake']) {
-      const select = $(id); if (select) options(select, intakeRows, (row) => `${row.source} · ${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'} · ${row.summary || row.id.slice(0, 8)}`);
+      const select = $(id); if (select) options(select, intakeRows, (row) => `${displayIntakeSource(row.source)} · ${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'} · ${row.summary || row.id.slice(0, 8)}`);
     }
     const horseSelect = $('lead-horse-select');
     if (horseSelect) {
@@ -312,6 +388,7 @@ function initialize() {
       row.occurred_at, row.kind, row.channel || '—', row.outcome || [row.from_status, row.to_status].filter(Boolean).join(' → ') || '—',
       row.notes || (Object.keys(row.details || {}).length ? JSON.stringify(row.details) : '—'), [row.next_action, row.next_contact_at].filter(Boolean).join(' · ') || '—',
     ]));
+    showLeadStep('timeline');
   }
   async function reviewReceptionMatches(task) {
     const result = await client.request(`/api/v1/reception/tasks/${task.id}/matches`);
@@ -334,13 +411,25 @@ function initialize() {
           await client.request(`/api/v1/reception/tasks/${row.id}/actions`, { method: 'POST', body: { action: 'assign', assigned_to: session.actor_id, expected_version: row.version } });
           await loadLeadManagement(); message('Intake assigned to you.');
         }));
+        if (!row.lead_id && can('lead.create')) actions.append(button('Create lead', () => prefillLeadFromIntake(row)));
         actions.append(button('Review possible matches', () => reviewReceptionMatches(row)));
-        return [row.id, `${row.source} · ${row.created_at || row.id}`, `${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'}`,
-        [row.intake_details?.requested_service, row.summary, row.intake_details?.branch_hint,
+        return [row.id, `${displayIntakeSource(row.source)} · ${row.created_at || row.id}`, `${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'}`,
+        [row.intake_details?.requested_service, row.summary, row.intake_details?.caller_address || row.intake_details?.branch_hint,
           row.intake_details?.province, row.intake_details?.district, row.intake_details?.horse_reference,
           row.intake_details?.preferred_at_local].filter(Boolean).join(' · ') || '—',
         row.status, row.lead_id || 'Not linked', actions];
       }));
+    }
+    if (can('branch.read')) {
+      const result = await client.request('/api/v1/branches/choices');
+      branchChoices = result.items || [];
+      const select = $('preferred-branch');
+      const prior = select.value;
+      select.replaceChildren(new Option('-- Select --', ''));
+      branchChoices.forEach((branch) => select.add(new Option(branch.name, branch.id)));
+      if (branchChoices.some((branch) => branch.id === prior)) select.value = prior;
+      select.disabled = !branchChoices.length;
+      $('call-intake-form').querySelector('button[type="submit"]').disabled = !branchChoices.length;
     }
     if (can('registry.read')) {
       const horses = await client.request('/api/v1/horses?limit=100');
@@ -362,9 +451,7 @@ function initialize() {
       $('lead-status-filter').replaceChildren(new Option('All statuses', ''));
       (result.status_choices || []).forEach((choice) => $('lead-status-filter').add(new Option(choice.label, choice.value)));
       $('lead-status-filter').value = selectedStatus;
-      $('lead-status').textContent = result.rules_pending_client_confirmation
-        ? 'Showing branch-scoped leads. Proposed lifecycle rules, follow-up deadlines and closure policy still need Moriton confirmation.'
-        : 'Showing branch-scoped leads.';
+      $('lead-status').textContent = 'Showing branch-scoped leads.';
       table('lead-records', ['Lead ID / contact', 'Horse', 'Source', 'Status', 'Assigned actor ID', 'Service / request', 'Contact / next follow-up', 'Intakes / appointments', 'Actions'], leadRows.map((row) => {
         const actions = element('div'); actions.className = 'actions';
         if (can('lead.update') && leadEditableChoices.some((choice) => choice.value === row.status)) {
@@ -393,7 +480,7 @@ function initialize() {
           }));
         }
         actions.append(button('View timeline', () => showLeadTimeline(row)));
-        return [`${row.id} · ${row.contact_name || 'Unnamed contact'} · ${row.phone || 'No phone'}`, row.horse_id || 'Unlinked', row.source,
+        return [`${row.id} · ${row.contact_name || 'Unnamed contact'} · ${row.phone || 'No phone'}`, row.horse_id || 'Unlinked', displayIntakeSource(row.source),
           leadStatusLabels[row.status] || row.status, row.assigned_to || 'Unassigned',
           [row.request_type, row.requested_service, row.summary].filter(Boolean).join(' · ') || '—',
           `${row.last_contact_at || 'No contact recorded'} · ${row.overdue_follow_up ? 'OVERDUE: ' : ''}${row.next_contact_at || 'No follow-up date'}`,
@@ -593,13 +680,28 @@ function initialize() {
     if (!session) return;
     if (page === 'dashboard' && can('branch.read')) run(loadBranch);
     if (page === 'planned' && (can('appointment.read') || can('appointment.request') || can('roster.read'))) run(loadSchedule);
-    if (page === 'leads') run(loadLeadManagement);
+    if (page === 'leads') { showLeadStep(activeLeadStep); run(loadLeadManagement); }
     if (page === 'history' && can('audit.read')) run(() => loadAudit());
     if (page === 'pharmacy') run(loadP1Pharmacy);
     if (page === 'waiting') run(loadVisits);
     if (page === 'exam' && (can('screening.read') || can('screening.review.read'))) run(loadScreening);
     if (page === 'exam' && can('clinical_note.draft.write') && can('visit.read')) run(loadClinicalDrafts);
   };
+  if (window.moritonUatAuth) {
+    document.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-page]');
+      if (!item) return;
+      const page = item.dataset.page;
+      const node = $(`page-${page}`);
+      if (!node || node.hidden || item.hidden) { event.stopImmediatePropagation(); event.preventDefault(); return; }
+    }, true);
+  }
+  document.querySelectorAll('#sb .sb-section:not(.p1-nav-group),#drawer .sb-section:not(.p1-nav-group)').forEach((heading) => {
+    heading.setAttribute('role', 'button'); heading.tabIndex = 0;
+    const toggle = () => { const list = heading.nextElementSibling; if (list?.classList.contains('sb-list')) list.hidden = !list.hidden; };
+    heading.addEventListener('click', toggle);
+    heading.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); } });
+  });
   function form(id, handler) { $(id).addEventListener('submit', (event) => { event.preventDefault(); run(async () => { const submit = $(id).querySelector('button'); submit.disabled = true; try { await handler(values($(id))); } finally { submit.disabled = false; } }); }); }
   async function connectSession() {
     clearSession();
@@ -632,9 +734,63 @@ function initialize() {
     if (can('visit.read')) await loadVisits();
     if (can('clinical_note.draft.write') && can('visit.read')) await loadClinicalDrafts();
     if (document.querySelector('.page.active')?.id === 'page-pharmacy') await loadP1Pharmacy();
-    if (uatAuth && typeof window.nav === 'function') window.nav('leads');
-    message('P1 API session connected. API access is controlled by server permissions.');
+    if (uatAuth) {
+      if (typeof window.nav === 'function') window.nav(can('lead.read') || can('lead.create') || can('reception.read') ? 'leads' : can('visit.read') ? 'waiting' : can('registry.read') || can('registry.create') ? 'register' : 'dashboard');
+      loadUserProfile().catch((error) => { $('profile-status').textContent = error.message; });
+    }
   }
+  document.querySelectorAll('[data-lead-step-button]').forEach((tab) => tab.addEventListener('click', () => showLeadStep(tab.dataset.leadStepButton)));
+  const profileDialog = $('profile-dialog');
+  async function loadUserProfile() {
+    const profile = await window.moritonUatAuth.getProfile();
+    const attrs = Object.fromEntries((profile.UserAttributes || []).map(({ Name, Value }) => [Name, Value]));
+    const form = $('profile-details-form');
+    for (const key of ['given_name', 'middle_name', 'family_name', 'phone_number']) form.elements[key].value = attrs[key] || '';
+    $('profile-user-name').textContent = [attrs.given_name, attrs.middle_name, attrs.family_name].filter(Boolean).join(' ') || profile.Username || 'User profile';
+  }
+  async function runProfile(action) {
+    try { return await action(); }
+    catch (error) { $('profile-status').textContent = error.message || 'The profile request could not be completed.'; }
+  }
+  $('profile-menu-toggle').addEventListener('click', () => {
+    const popover = $('profile-popover'); popover.hidden = !popover.hidden;
+    $('profile-menu-toggle').setAttribute('aria-expanded', String(!popover.hidden));
+  });
+  $('profile-open').addEventListener('click', () => {
+    $('profile-popover').hidden = true;
+    if (window.moritonUatAuth) { profileDialog.showModal(); runProfile(loadUserProfile); }
+    else message('Profile editing is available after signing in with the approved account.');
+  });
+  $('profile-logout').addEventListener('click', () => {
+    if (window.moritonUatAuth) run(async () => { clearSession(); await window.moritonUatAuth.signOut(); });
+    else if (typeof window.logout === 'function') window.logout();
+  });
+  $('profile-details-form').addEventListener('submit', (event) => {
+    event.preventDefault(); runProfile(async () => {
+      const data = values($('profile-details-form'));
+      const result = await window.moritonUatAuth.updateProfile(data);
+      const needsPhoneVerification = (result.CodeDeliveryDetailsList || []).some((item) => item.AttributeName === 'phone_number');
+      $('profile-status').textContent = needsPhoneVerification
+        ? 'Profile details saved. Enter the code sent to verify the updated phone number.'
+        : 'Profile details saved.';
+      $('profile-verify-form').hidden = !needsPhoneVerification;
+      await loadUserProfile();
+    });
+  });
+  $('profile-verify-form').addEventListener('submit', (event) => {
+    event.preventDefault(); runProfile(async () => {
+      await window.moritonUatAuth.verifyPhone(values($('profile-verify-form')).code);
+      $('profile-status').textContent = 'Phone number verified.';
+      $('profile-verify-form').hidden = true;
+    });
+  });
+  $('profile-password-form').addEventListener('submit', (event) => {
+    event.preventDefault(); runProfile(async () => {
+      const { previous_password, proposed_password } = values($('profile-password-form'));
+      await window.moritonUatAuth.changePassword(previous_password, proposed_password);
+      $('profile-password-form').reset(); $('profile-status').textContent = 'Password updated.';
+    });
+  });
   $('p1-connect').addEventListener('click', () => run(connectSession));
   window.addEventListener('moriton-uat-authenticated', () => run(connectSession));
   $('p1-logout').addEventListener('click', () => run(async () => {
@@ -646,18 +802,30 @@ function initialize() {
   form('window-form', loadSchedule);
   form('resource-form', async (body) => { await client.request('/api/v1/dev/scheduling-resources', { method: 'POST', body: { ...body, resource_type: 'room' } }); await loadSchedule(); message('Synthetic local room created.'); });
   form('appointment-form', async (body) => { body.starts_at = iso(body.starts_at); body.ends_at = iso(body.ends_at); if (!body.lead_id) delete body.lead_id; await client.request('/api/v1/appointments', { method: 'POST', body }); await loadSchedule(); message('Appointment requested; it remains unconfirmed and creates no visit or clinical clearance.'); });
-  form('call-intake-form', async (body) => {
+  $('call-intake-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    run(async () => {
+    const body = values($('call-intake-form'));
+    const createLead = body.create_lead;
+    delete body.create_lead;
     const intakeDetails = {};
-    for (const key of ['branch_hint', 'province', 'district', 'requested_service', 'horse_reference']) {
+    for (const key of ['caller_address', 'province', 'district', 'requested_service', 'horse_reference', 'preferred_branch_id']) {
       if (body[key].trim()) intakeDetails[key] = body[key].trim();
       delete body[key];
     }
-    for (const key of ['preferred_at_local', 'call_occurred_at_local']) {
+    for (const key of ['preferred_at_local']) {
       if (body[key]) intakeDetails[key] = body[key];
       delete body[key];
     }
-    const result = await client.request('/api/v1/reception/tasks', { method: 'POST', body: { ...body, source: 'call24_operator', intake_details: intakeDetails } });
-    $('call-intake-form').reset(); await loadLeadManagement(); message(`Call24 intake ${result.id} saved as a separate reception record. No identity match or appointment was created.`);
+    const intake = await client.request('/api/v1/reception/tasks', { method: 'POST', body: { ...body, source: 'call24_operator', intake_details: intakeDetails } });
+    $('call-intake-form').reset(); $('call-intake-validation').hidden = true;
+    await loadLeadManagement();
+    if (createLead === 'now' && can('lead.create')) {
+      prefillLeadFromIntake({ ...intake, customer_name: body.customer_name, phone: body.phone, summary: body.summary });
+    } else {
+      showLeadStep('intake'); message('Caller details saved. You can create a lead later from the intake queue.');
+    }
+    });
   });
   form('lead-form', async (body) => {
     if (!body.reception_task_id) delete body.reception_task_id;

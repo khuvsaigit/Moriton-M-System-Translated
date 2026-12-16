@@ -36,7 +36,9 @@ The current selector lists only branch profiles visible within the user's server
 3. Enter a valid Mongolian phone number, such as `+976 9911 2233` or `+976 1 145 2222`.
 4. Enter a requested service, horse reference if known, preferred appointment time if known, and call reason/notes.
 5. Set **Create Lead** to **Now** and click **Save details**.
-6. Confirm **one** `POST /api/v1/reception/tasks` request returns **201**. Confirm the response includes a new intake ID and normalized `+976########` phone.
+6. Confirm **one** `POST /api/v1/reception/tasks` request returns **201**. Confirm the response includes the internal UUID `id`, an `intake_id` no longer than 16 characters in `IYYMMDD-XXXNNNNN` format, and the normalized `+976########` phone. The final five characters are the phone's last five digits; the three-character prefix is derived from the exact UTC submission time, normalized phone, and UUID.
+   - Example for `+97699112233`: `I261216-K5N12233`.
+   - The queue and intake selectors show `intake_id`; API actions and lead linking continue to use the UUID `id`.
 7. Confirm the app opens **Create Lead** with caller, phone, service, summary and intake link prefilled.
 8. If the intake was saved without a request summary, confirm the app alerts you and focuses the missing summary. Add a summary.
 9. Click **Create lead**. Confirm `POST /api/v1/leads` returns **201** and the intake now shows as linked.

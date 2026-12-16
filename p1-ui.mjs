@@ -401,7 +401,7 @@ function initialize() {
       ? 'Select a lead and load its activity history.'
       : 'No readable leads are available for a timeline yet.';
     for (const id of ['lead-intake-select', 'lead-link-intake']) {
-      const select = $(id); if (select) options(select, intakeRows, (row) => `${displayIntakeSource(row.source)} · ${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'} · ${row.summary || row.id.slice(0, 8)}`);
+      const select = $(id); if (select) options(select, intakeRows, (row) => `${row.intake_id || row.id} · ${displayIntakeSource(row.source)} · ${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'} · ${row.summary || ''}`);
     }
     const horseSelect = $('lead-horse-select');
     if (horseSelect) {
@@ -444,7 +444,7 @@ function initialize() {
         }));
         if (!row.lead_id && can('lead.create')) actions.append(button('Create lead', () => prefillLeadFromIntake(row)));
         actions.append(button('Review possible matches', () => reviewReceptionMatches(row)));
-        return [row.id, `${displayIntakeSource(row.source)} · ${row.created_at || row.id}`, `${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'}`,
+        return [row.intake_id || row.id, `${displayIntakeSource(row.source)} · ${row.created_at || row.id}`, `${row.customer_name || 'Unknown caller'} · ${row.phone || 'No phone'}`,
         [row.intake_details?.requested_service, row.summary, row.intake_details?.caller_address || row.intake_details?.branch_hint,
           row.intake_details?.province, row.intake_details?.district, row.intake_details?.horse_reference,
           row.intake_details?.preferred_at_local].filter(Boolean).join(' · ') || '—',
@@ -884,7 +884,7 @@ function initialize() {
     if (createLead === 'now' && can('lead.create')) {
       prefillLeadFromIntake({ ...intake, customer_name: body.customer_name, phone: body.phone, summary: body.summary });
     } else {
-      showLeadStep('intake'); message('Caller details saved. You can create a lead later from the intake queue.');
+      showLeadStep('intake'); message(`Caller details saved (${intake.intake_id || intake.id}). You can create a lead later from the intake queue.`);
     }
     });
   });

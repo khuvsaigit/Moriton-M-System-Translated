@@ -346,7 +346,7 @@ paths:
     get:
       operationId: listReceptionTasks
       security: [{sessionAuth: []}]
-      responses: {'200': {description: Branch scoped reception tasks}}
+      responses: {'200': {description: Branch scoped reception tasks. Each item includes an internal UUID id and a readable intake_id of at most 16 characters. The reference contains the UTC submission date, a short hash derived from submission time/phone/UUID, and the caller phone's last five digits.}}
     post:
       operationId: createReceptionTask
       security: [{sessionAuth: []}]
@@ -356,7 +356,7 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ReceptionCreate'}
-      responses: {'201': {description: Reception task created as a separate intake with submission actor/time and audit history}, '400': {description: Validation error}, '403': {description: Permission denied}}
+      responses: {'201': {description: Reception task created as a separate intake with submission actor/time and audit history. The response includes id (UUID for API routes and linking), intake_id (at most 16 characters; IYYMMDD-XXXNNNNN, where NNNNN is the phone's last five digits and XXX is derived from exact UTC submission time, normalized phone, and UUID), and normalized phone in +976######## format.}, '400': {description: Validation error}, '403': {description: Permission denied}}
   /reception/tasks/{task_id}/actions:
     post:
       operationId: transitionReceptionTask

@@ -1,7 +1,10 @@
 """Clinical service HTTP API; domain behavior lives in registry.workflows."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
+from datetime import timezone as datetime_timezone
 from uuid import UUID
 
 from django.db import connection
@@ -84,7 +87,17 @@ def _horse_json(horse: Horse, reasons: list[str] | None = None) -> dict:
 
 
 def _task_json(task: ReceptionTask) -> dict:
-    return {"id": str(task.id), "source": task.source, "source_request_id": task.source_request_id,
+    submitted_at = task.created_at.astimezone(datetime_timezone.utc)
+    submitted_at_full = submitted_at.strftime("%Y%m%dT%H%M%SZ")
+    submitted_date = submitted_at.strftime("%y%m%d")
+    phone_digits = re.sub(r"\D", "", task.phone)
+    reference_seed = f"{submitted_at_full}|{phone_digits}|{task.id}"
+    digest = base64.b32encode(hashlib.sha256(reference_seed.encode("utf-8")).digest()).decode("ascii")
+    unique_suffix = digest[:3]
+    phone_suffix = phone_digits[-5:].zfill(5)
+    readable_intake_id = f"I{submitted_date}-{unique_suffix}{phone_suffix}"
+    return {"id": str(task.id), "intake_id": readable_intake_id,
+            "source": task.source, "source_request_id": task.source_request_id,
             "status": task.status, "customer_name": task.customer_name, "phone": task.phone,
             "summary": task.summary, "intake_details": task.intake_details,
             "identity_status": task.identity_status,
@@ -568,7 +581,7 @@ class ReceptionTaskMatchesView(APIView):
                 "phone": row.phone, "created_at": row.created_at.isoformat(),
                 "lead_id": str(row.lead_id) if row.lead_id else None, "match_reason": "exact_phone"}
                 for row in same_phone.order_by("-created_at")[:10]]
-        return Response({"intake_id": str(task.id), "matches": matches,
+        return Response({"id": str(task.id), "intake_id": _task_json(task)["intake_id"], "matches": matches,
                          "automatic_link_or_merge": False, "staff_confirmation_required": True})
 
 

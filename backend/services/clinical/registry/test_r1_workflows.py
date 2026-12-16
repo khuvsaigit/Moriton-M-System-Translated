@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -187,6 +187,17 @@ class R1VerticalSliceApiTests(TestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["status"], ReceptionTask.Status.NEW)
         self.assertEqual(self.client.get("/api/v1/reception/tasks").status_code, 200)
+
+    def test_operator_intake_returns_readable_datetime_phone_reference(self):
+        response = self.client.post("/api/v1/reception/tasks", {
+            "source": "call24_operator", "customer_name": "Synthetic caller",
+            "phone": "+976 9911 2233", "summary": "Synthetic intake",
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["phone"], "+97699112233")
+        self.assertRegex(response.data["intake_id"], r"^I\d{6}-[A-Z2-7]{3}12233$")
+        self.assertLessEqual(len(response.data["intake_id"]), 16)
+        self.assertEqual(str(UUID(response.data["id"])), response.data["id"])
 
     def test_synthetic_reception_to_visit_assignment_and_draft_note_flow(self):
         horse_response = self.client.post("/api/v1/horses", {

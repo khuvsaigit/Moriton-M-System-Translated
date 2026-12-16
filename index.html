@@ -10,6 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Морьтон">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Морьтон Адууны Төв</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='%23022438' stroke='%23c9a75a' stroke-width='4'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-size='34'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">
 
 <!-- ============================================================
      PWA — суулгаж болох програм болгох (manifest + icon)
@@ -18,7 +19,7 @@
   if (new URLSearchParams(location.search).get('localDemo') === '1') {
     for (const [rel, href, type, sizes] of [
       ['manifest', 'manifest.json?v=20261127-r8-p1-pharmacy'],
-      ['icon', 'icons/favicon.ico', '', 'any'],
+      ['icon', 'data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 64 64\'%3E%3Ccircle cx=\'32\' cy=\'32\' r=\'29\' fill=\'%23022438\' stroke=\'%23c9a75a\' stroke-width=\'4\'/%3E%3Ctext x=\'32\' y=\'43\' text-anchor=\'middle\' font-size=\'34\'%3E%E2%99%9E%3C/text%3E%3C/svg%3E', '', 'any'],
       ['icon', 'icons/icon-192.png', 'image/png', '192x192'],
       ['icon', 'icons/icon-512.png', 'image/png', '512x512'],
       ['apple-touch-icon', 'icons/apple-touch-icon.png'],
@@ -34,14 +35,14 @@
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
 
 <!-- Shared UAT has a deployment-provided Cognito config and never loads Firebase. -->
-<script src="uat-config.js?v=uat2"></script>
+<script src="uat-config.js?v=uat3"></script>
 <script type="module">
   const localDemo = new URLSearchParams(location.search).get('localDemo') === '1';
   window.MORITON_UAT_MODE = !localDemo;
   if (localDemo) import('./firebase.js?v=20261127-r8-p1-pharmacy');
 </script>
 
-<link rel="stylesheet" href="style.css?v=20261216-leads-profile">
+<link rel="stylesheet" href="style.css?v=20261216-auth-scope-fix">
 <link rel="stylesheet" href="backend-workbench.css?v=20261127-r8-p1-pharmacy">
 </head>
 <body>
@@ -2126,7 +2127,7 @@
 
 <div id="print-area"></div>
 
-<script src="app.js?v=20261216-leads-profile"></script>
+<script src="app.js?v=20261216-auth-scope-fix"></script>
 <script src="lab.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="pharmacy.js?v=20261127-r8-p1-pharmacy"></script>
 <script src="timesheet.js?v=20261127-r8-p1-pharmacy"></script>
@@ -2134,8 +2135,8 @@
 <script>
   if (new URLSearchParams(location.search).get('localDemo') === '1') document.write('<script src="dashboard-backend-demo.js?v=20261127-r8-p1-pharmacy"><\/script>');
 </script>
-<script type="module" src="p1-ui.mjs?v=20261216-leads-profile"></script>
-<script type="module" src="uat-auth.mjs?v=uat2"></script>
+<script type="module" src="p1-ui.mjs?v=20261216-auth-scope-fix"></script>
+<script type="module" src="uat-auth.mjs?v=uat3"></script>
 
 <!-- PWA: service worker бүртгэх, автомат шинэчлэлт, суулгах товч -->
 <script>

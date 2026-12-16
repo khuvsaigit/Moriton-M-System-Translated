@@ -103,11 +103,13 @@ input, select, textarea {
 .logo {
   width: 42px; height: 42px;
   border-radius: 50%;
-  background: #fff url(icons/logo-256.png) center/cover no-repeat;
+  background: radial-gradient(circle at 35% 30%, #fff 0 18%, #e9dfc7 19% 100%);
+  display:flex; align-items:center; justify-content:center;
   flex-shrink: 0;
   box-shadow: 0 2px 8px rgba(0,0,0,0.30);
   border: 2px solid var(--orange);
 }
+.logo::after { content:'♞'; color:var(--navy); font-size:24px; line-height:1; }
 .brand { min-width: 0; flex: 1; overflow: hidden; }
 .brand-name {
   font-size: 16px; font-weight: 800;
@@ -1094,10 +1096,12 @@ tbody tr:hover { background: #fafbfd; }
 .login-logo {
   width: 90px; height: 90px;
   border-radius: 50%;
-  background: var(--navy) url(icons/logo-256.png) center/cover no-repeat;
+  background: radial-gradient(circle at 35% 30%, var(--navy2), var(--navy));
+  display:flex; align-items:center; justify-content:center;
   margin: 0 auto 12px;
   box-shadow: 0 6px 22px rgba(2,36,56,0.45), 0 0 0 3px var(--orange);
 }
+.login-logo::after { content:'♞'; color:var(--gold-light); font-size:54px; line-height:1; }
 .login-name { font-size: 19px; font-weight: 900; }
 .login-sub { font-size: 12px; color: var(--muted); margin-bottom: 18px; font-weight: 600; }
 
@@ -1265,10 +1269,12 @@ tbody tr:hover { background: #fafbfd; }
   display: inline-block;
   width: 32px; height: 32px;
   border-radius: 50%;
-  background: #fff url(icons/logo-256.png) center/cover no-repeat;
+  background: radial-gradient(circle at 35% 30%, #fff 0 18%, #e9dfc7 19% 100%);
+  display:inline-flex; align-items:center; justify-content:center;
   flex-shrink: 0;
   border: 2px solid var(--orange);
 }
+.drawer-logo::after { content:'♞'; color:var(--navy); font-size:18px; line-height:1; }
 .drawer-hdr-name { font-weight: 900; font-size: 15px; }
 .drawer-hdr-sub { font-size: 11px; opacity: 0.9; margin-top: 2px; }
 

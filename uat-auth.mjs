@@ -51,6 +51,7 @@ if (isUatMode && isConfigured) {
   }
   let accessToken = '';
   let expiresAt = 0;
+  let grantedScopes = new Set();
 
   async function signIn() {
     const verifier = randomVerifier();
@@ -60,14 +61,18 @@ if (isUatMode && isConfigured) {
     const url = new URL('/oauth2/authorize', authDomain);
     url.search = new URLSearchParams({ response_type: 'code', client_id: config.clientId,
       redirect_uri: config.redirectUri,
-      scope: [...new Set([...(config.scopes || ['openid', 'email']), 'aws.cognito.signin.user.admin'])].join(' '),
+      scope: [...new Set(config.scopes || ['openid', 'email'])].join(' '),
       code_challenge_method: 'S256', code_challenge: challenge, state }).toString();
     location.assign(url);
   }
 
   async function finishRedirect() {
     const params = new URLSearchParams(location.search);
-    if (params.has('error')) throw new Error(params.get('error_description') || params.get('error'));
+    if (params.has('error')) {
+      const message = params.get('error_description') || params.get('error');
+      history.replaceState({}, document.title, location.pathname + location.hash);
+      throw new Error(message);
+    }
     const code = params.get('code');
     if (!code) return false;
     const stored = JSON.parse(sessionStorage.getItem('moriton.uat.pkce') || 'null');
@@ -82,6 +87,7 @@ if (isUatMode && isConfigured) {
     if (!response.ok || !result.access_token) throw new Error('Cognito did not issue an access token. Check the app client callback URL, scopes, and PKCE settings.');
     accessToken = result.access_token;
     expiresAt = Date.now() + (Number(result.expires_in || 3600) * 1000);
+    grantedScopes = new Set(String(result.scope || (config.scopes || ['openid', 'email']).join(' ')).split(/\s+/).filter(Boolean));
     history.replaceState({}, document.title, location.pathname + location.hash);
     return true;
   }
@@ -89,6 +95,11 @@ if (isUatMode && isConfigured) {
   async function getAccessToken() {
     if (!accessToken || Date.now() >= expiresAt - 30000) throw new Error('Your UAT sign-in has expired. Sign in again.');
     return accessToken;
+  }
+  function requireUserProfileScope() {
+    if (!grantedScopes.has('aws.cognito.signin.user.admin')) {
+      throw new Error('Profile editing and password changes require the Cognito app client to allow aws.cognito.signin.user.admin. Ask the AWS administrator to enable it, then sign in again.');
+    }
   }
   async function identityCall(operation, payload) {
     const response = await fetch(identityEndpoint, {
@@ -100,15 +111,18 @@ if (isUatMode && isConfigured) {
     if (!response.ok) throw new Error(result.message || 'The identity provider could not complete this request.');
     return result;
   }
-  async function getProfile() { return identityCall('GetUser', { AccessToken: await getAccessToken() }); }
+  async function getProfile() { requireUserProfileScope(); return identityCall('GetUser', { AccessToken: await getAccessToken() }); }
   async function updateProfile(attributes) {
+    requireUserProfileScope();
     const UserAttributes = Object.entries(attributes).map(([Name, Value]) => ({ Name, Value }));
     return identityCall('UpdateUserAttributes', { AccessToken: await getAccessToken(), UserAttributes });
   }
   async function verifyPhone(code) {
+    requireUserProfileScope();
     return identityCall('VerifyUserAttribute', { AccessToken: await getAccessToken(), AttributeName: 'phone_number', Code: code });
   }
   async function changePassword(previousPassword, proposedPassword) {
+    requireUserProfileScope();
     return identityCall('ChangePassword', { AccessToken: await getAccessToken(), PreviousPassword: previousPassword, ProposedPassword: proposedPassword });
   }
   async function forgotPassword(username) {
@@ -118,7 +132,7 @@ if (isUatMode && isConfigured) {
     return identityCall('ConfirmForgotPassword', { ClientId: config.clientId, Username: username, ConfirmationCode: code, Password: password });
   }
   function signOut() {
-    accessToken = ''; expiresAt = 0;
+    accessToken = ''; expiresAt = 0; grantedScopes = new Set();
     const url = new URL('/logout', authDomain);
     url.search = new URLSearchParams({ client_id: config.clientId, logout_uri: config.redirectUri }).toString();
     location.assign(url);

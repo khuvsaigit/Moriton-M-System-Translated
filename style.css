@@ -1581,6 +1581,46 @@ tbody tr:hover { background: #fafbfd; }
   .btn-icon { min-width: 40px; min-height: 40px; }
 }
 
+/* Calling patient intake: consistent phone prefix, aligned fields and usable queue actions. */
+.phone-input { display:flex; align-items:stretch; min-width:0; }
+.phone-country-code {
+  display:flex; align-items:center; flex:0 0 auto; padding:0 12px;
+  border:1.5px solid var(--border-strong); border-right:0;
+  border-radius:10px 0 0 10px; background:#e8e5da; color:var(--navy);
+  font-size:14px; font-weight:800;
+}
+.phone-input .inp { min-width:0; border-radius:0 10px 10px 0; }
+.lead-workflow-step .wb-form.fg { align-items:start; }
+.lead-workflow-step .wb-form.fg > .fld { align-self:start; width:100%; }
+.lead-workflow-step .wb-table-wrap.scroll { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
+.lead-workflow-step .wb-table-wrap.scroll table { table-layout:fixed; width:100%; }
+#lead-records.scroll table { min-width:1580px; }
+#lead-records th, #lead-records td { white-space:normal; vertical-align:middle; overflow-wrap:anywhere; }
+#lead-records th:nth-child(1), #lead-records td:nth-child(1) { width:230px; }
+#lead-records th:nth-child(2), #lead-records td:nth-child(2) { width:100px; }
+#lead-records th:nth-child(3), #lead-records td:nth-child(3) { width:120px; }
+#lead-records th:nth-child(4), #lead-records td:nth-child(4) { width:145px; }
+#lead-records th:nth-child(5), #lead-records td:nth-child(5) { width:190px; }
+#lead-records th:nth-child(6), #lead-records td:nth-child(6) { width:235px; }
+#lead-records th:nth-child(7), #lead-records td:nth-child(7) { width:245px; }
+#lead-records th:nth-child(8), #lead-records td:nth-child(8) { width:170px; }
+#lead-records th:nth-child(9), #lead-records td:nth-child(9) { width:260px; }
+#reception-intake-records.scroll table { min-width:1120px; }
+#reception-intake-records th, #reception-intake-records td { white-space:normal; vertical-align:middle; overflow-wrap:anywhere; }
+#reception-intake-records th:last-child, #reception-intake-records td:last-child { width:250px; }
+.lead-workflow-step .wb-table-wrap .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+.lead-workflow-step .wb-table-wrap .actions .btn-xs { flex:0 0 auto; min-height:32px; padding:6px 10px; font-size:12px; white-space:nowrap; }
+.lead-workflow-step .wb-table-wrap .actions .inp { flex:1 1 170px; min-width:150px; }
+@media (min-width:701px) and (max-width:1100px) {
+  #call-intake-form.fg.r3 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:700px) {
+  .lead-workflow-nav { gap:6px; }
+  .lead-workflow-tab { flex:1 1 auto; }
+  .lead-workflow-step .wb-table-wrap .actions { gap:8px; }
+  .lead-workflow-step .wb-table-wrap .actions .btn-xs { min-height:38px; }
+}
+
 @media (min-width: 701px) {
   .bn, .drawer, .drawer-bd { display: none !important; }
 }

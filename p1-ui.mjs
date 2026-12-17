@@ -164,14 +164,21 @@ function initialize() {
   const values = (form) => Object.fromEntries(new FormData(form).entries());
   function normalizeMongolianPhone(value) {
     const compact = String(value || '').replace(/[\s().-]/g, '');
+    if (/^\d{8}$/.test(compact)) return `+976${compact}`;
     return /^\+976\d{8}$/.test(compact) ? compact : '';
+  }
+  function mongolianNationalDigits(value) {
+    return normalizeMongolianPhone(value).replace(/^\+976/, '');
   }
   function bindMongolianPhone(input) {
     const validate = () => input.setCustomValidity(
       input.value.trim() && !normalizeMongolianPhone(input.value)
-        ? 'Enter +976 followed by exactly 8 digits. Example: +976 9911 2233.' : '',
+        ? 'Enter exactly 8 Mongolian phone digits after the +976 country code.' : '',
     );
-    input.addEventListener('input', validate);
+    input.addEventListener('input', () => {
+      if (/^\+976/.test(input.value.trim())) input.value = input.value.trim().replace(/^\+976[\s().-]*/, '');
+      validate();
+    });
     input.addEventListener('change', validate);
   }
   bindMongolianPhone($('call-intake-form').elements.phone);
@@ -358,7 +365,7 @@ function initialize() {
   function prefillLeadFromIntake(task) {
     const form = $('lead-form');
     form.elements.contact_name.value = task.customer_name || '';
-    form.elements.phone.value = task.phone || '';
+    form.elements.phone.value = mongolianNationalDigits(task.phone);
     form.elements.phone.dispatchEvent(new Event('input', { bubbles: true }));
     form.elements.requested_service.value = task.intake_details?.requested_service || '';
     form.elements.summary.value = task.summary || '';

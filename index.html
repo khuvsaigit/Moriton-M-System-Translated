@@ -952,7 +952,7 @@
           <div class="card" id="call-intake-card" hidden><div class="ch">Calling patient details</div>
             <p class="muted">Fill caller details</p>
             <form id="call-intake-form" class="fg r3 wb-form">
-              <div class="fld"><label>Caller phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" autocomplete="tel" placeholder="+976 9911 2233" required><small class="muted">Use +976 followed by 8 digits, for example +976 99XX XXXX or +976 1 145 2222.</small></div>
+              <div class="fld"><label>Caller phone number *</label><div class="phone-input"><span class="phone-country-code" aria-hidden="true">+976</span><input class="inp" name="phone" type="tel" maxlength="12" inputmode="tel" autocomplete="tel-national" placeholder="9911 2233" aria-label="Mongolian phone number, 8 digits" required></div><small class="muted">Enter the 8-digit Mongolian number.</small></div>
               <div class="fld"><label>Caller name (if available)</label><input class="inp" name="customer_name" maxlength="200"></div>
               <div class="fld"><label>Caller's address</label><input class="inp" name="caller_address" maxlength="240"></div>
               <div class="fld"><label>Preferred Branch *</label><select class="inp" name="preferred_branch_id" id="preferred-branch" required><option value="">-- Select --</option></select><small class="muted" id="preferred-branch-status" role="status">Loading branches available to your session…</small></div>
@@ -977,7 +977,7 @@
             <div class="card"><div class="ch">Create Lead</div>
               <form id="lead-form" class="fg r2 wb-form">
                 <div class="fld"><label>Caller / contact name</label><input class="inp" name="contact_name" maxlength="200"></div>
-                <div class="fld"><label>Phone number *</label><input class="inp" name="phone" type="tel" maxlength="32" autocomplete="tel" placeholder="+976 9911 2233" required></div>
+                <div class="fld"><label>Phone number *</label><div class="phone-input"><span class="phone-country-code" aria-hidden="true">+976</span><input class="inp" name="phone" type="tel" maxlength="12" inputmode="tel" autocomplete="tel-national" placeholder="9911 2233" aria-label="Mongolian phone number, 8 digits" required></div></div>
                 <div class="fld"><label>Requested service</label><input class="inp" name="requested_service" maxlength="160"></div>
                 <div class="fld"><label>Request type</label><select class="inp" name="request_type"><option value="UNCLASSIFIED">Unclassified</option><option value="GENERAL_ENQUIRY">General enquiry</option><option value="PRICE_ENQUIRY">Price enquiry</option><option value="ROUTINE_APPOINTMENT">Routine appointment</option><option value="WALK_IN">Walk-in</option><option value="EMERGENCY">Emergency</option><option value="FIELD_VISIT">Field visit</option><option value="INPATIENT">Potential inpatient admission</option><option value="SURGERY_SPECIALIST">Surgery / specialist enquiry</option></select></div>
                 <div class="fld"><label>Existing horse, if staff has confirmed a match</label><select class="inp" name="horse_id" id="lead-horse-select"><option value="">No horse linked yet</option></select></div>
@@ -1012,12 +1012,14 @@
           </div>
           </div>
           <div class="lead-workflow-step" data-lead-step="link" hidden>
-          <form id="lead-intake-link-form" class="card fg r2 wb-form"><div class="ch">Link another intake</div>
+          <div class="card"><div class="ch">Link another intake</div>
             <div id="lead-link-status" class="p1-api-status" role="status" aria-live="polite"></div>
-            <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-link-target" required></select></div>
-            <div class="fld"><label>Unlinked intake</label><select class="inp" name="reception_task_id" id="lead-link-intake" required></select></div>
-            <div class="wb-form-actions"><button class="btn" type="submit">Link intake</button></div>
-          </form>
+            <form id="lead-intake-link-form" class="fg r2 wb-form">
+              <div class="fld"><label>Lead</label><select class="inp" name="lead_id" id="lead-link-target" required></select></div>
+              <div class="fld"><label>Unlinked intake</label><select class="inp" name="reception_task_id" id="lead-link-intake" required></select></div>
+              <div class="wb-form-actions"><button class="btn" type="submit">Link intake</button></div>
+            </form>
+          </div>
           </div>
           <div class="lead-workflow-step" data-lead-step="timeline" hidden>
             <div class="card"><div class="ch">Lead Timeline</div>

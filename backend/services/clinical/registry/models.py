@@ -23,6 +23,7 @@ class BranchProfile(ScopedRecord):
     """Metadata for the current authorized branch; never grants branch access."""
     display_name = models.CharField(max_length=160)
     code = models.CharField(max_length=32)
+    timezone_name = models.CharField(max_length=80, default="Asia/Ulaanbaatar")
 
     class Meta:
         constraints = [models.UniqueConstraint(
@@ -405,15 +406,48 @@ class ScheduleResource(ScopedRecord):
     active = models.BooleanField(default=True)
 
 
+class AppointmentService(ScopedRecord):
+    """Branch-owned booking rules; values are explicitly configured by authorized staff."""
+    code = models.CharField(max_length=80)
+    display_name = models.CharField(max_length=160)
+    duration_minutes = models.PositiveSmallIntegerField(default=60)
+    preparation_minutes = models.PositiveSmallIntegerField(default=0)
+    recovery_minutes = models.PositiveSmallIntegerField(default=0)
+    qualification_codes = models.JSONField(default=list, blank=True)
+    required_resource_type = models.CharField(max_length=40, blank=True)
+    assignment_approval_required = models.BooleanField(default=False)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organization_id", "branch_id", "code"], name="appointment_service_scope_code_unique")]
+
+
+class BranchWorkingHours(ScopedRecord):
+    weekday = models.PositiveSmallIntegerField()  # Monday=0 ... Sunday=6
+    opens_at = models.TimeField(null=True, blank=True)
+    closes_at = models.TimeField(null=True, blank=True)
+    closed = models.BooleanField(default=False)
+    effective_from = models.DateField(null=True, blank=True)
+    effective_until = models.DateField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(weekday__gte=0, weekday__lte=6), name="branch_hours_weekday_range")]
+        indexes = [models.Index(fields=["organization_id", "branch_id", "weekday", "effective_from"])]
+
+
 class Appointment(ScopedRecord):
     class Status(models.TextChoices):
         REQUESTED = "REQUESTED", "Requested"
         CONFIRMED = "CONFIRMED", "Confirmed"
         ARRIVED = "ARRIVED", "Arrived"
+        IN_PROGRESS = "IN_PROGRESS", "In progress"
         CANCELLED = "CANCELLED", "Cancelled"
+        NO_SHOW = "NO_SHOW", "No-show"
         COMPLETED = "COMPLETED", "Completed"
 
     horse = models.ForeignKey(Horse, on_delete=models.PROTECT, related_name="appointments")
+    request_key = models.CharField(max_length=120, blank=True)
+    request_fingerprint = models.CharField(max_length=64, blank=True)
     lead = models.ForeignKey(Lead, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
     visit = models.ForeignKey(Visit, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
     practitioner = models.ForeignKey(Practitioner, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
@@ -425,8 +459,34 @@ class Appointment(ScopedRecord):
     confirmed_by = models.UUIDField(null=True, blank=True)
     arrived_at = models.DateTimeField(null=True, blank=True)
     arrival_recorded_by = models.UUIDField(null=True, blank=True)
+    care_setting = models.CharField(max_length=32, default="CLINIC_OUTPATIENT")
+    arrival_type = models.CharField(max_length=24, default="SCHEDULED")
+    service_code = models.CharField(max_length=80, blank=True)
+    reason = models.TextField(blank=True)
+    urgency = models.CharField(max_length=24, default="ROUTINE")
+    appointment_contact = models.CharField(max_length=200, blank=True)
+    notes = models.TextField(blank=True)
+    cancellation_reason = models.CharField(max_length=1000, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.UUIDField(null=True, blank=True)
+    no_show_at = models.DateTimeField(null=True, blank=True)
+    no_show_by = models.UUIDField(null=True, blank=True)
+    completion_disposition = models.CharField(max_length=24, blank=True)
+    completion_notes = models.TextField(blank=True)
+    follow_up_due_at = models.DateTimeField(null=True, blank=True)
+    follow_up_owner = models.UUIDField(null=True, blank=True)
+    assignment_pending = models.BooleanField(default=False)
+    assignment_reason = models.CharField(max_length=1000, blank=True)
+    assignment_approved_by = models.UUIDField(null=True, blank=True)
+    assignment_approved_at = models.DateTimeField(null=True, blank=True)
+    calendly_reference = models.CharField(max_length=200, blank=True)
+    sync_state = models.CharField(max_length=24, default="NOT_CONFIGURED")
     class Meta:
-        constraints = [models.CheckConstraint(condition=models.Q(ends_at__gt=models.F("starts_at")), name="appointment_positive_window")]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(ends_at__gt=models.F("starts_at")), name="appointment_positive_window"),
+            models.UniqueConstraint(fields=["organization_id", "branch_id", "request_key"],
+                condition=~models.Q(request_key=""), name="appointment_request_key_unique"),
+        ]
         indexes = [models.Index(fields=["organization_id", "branch_id", "starts_at", "status"])]
 
 

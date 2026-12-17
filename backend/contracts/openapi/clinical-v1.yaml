@@ -197,9 +197,48 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/AppointmentAction'}
       responses:
-        '200': {description: 'Appointment action recorded independently of visit creation and clearance. Cancel/reschedule require local DEBUG opt-in, a reason and dedicated permission; rescheduling resets confirmation.'}
-        '403': {description: Permission denied or local-only prototype unavailable}
+        '200': {description: 'Versioned lifecycle, reassignment, approval, no-show, cancellation and completion action with audit and lead timeline updates.'}
+        '403': {description: Permission denied}
         '409': {description: Invalid transition or stale version}
+  /appointment-configuration:
+    get:
+      operationId: getBranchAppointmentConfiguration
+      security: [{sessionAuth: []}]
+      responses: {'200': {description: 'Branch service definitions and effective weekly hours; default timezone is Asia/Ulaanbaatar pending branch confirmation.'}}
+    post:
+      operationId: addBranchAppointmentConfiguration
+      security: [{sessionAuth: []}]
+      description: Requires roster.manage. Adds an audited service rule or effective-dated working-hours row.
+      responses: {'201': {description: 'Branch configuration added'}, '400': {description: 'Invalid service or hours'}, '403': {description: 'roster.manage required'}}
+  /appointment-configuration/{kind}/{row_id}:
+    patch:
+      operationId: updateBranchAppointmentConfiguration
+      security: [{sessionAuth: []}]
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [service, working-hours]}}
+        - {in: path, name: row_id, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [expected_version], properties: {expected_version: {type: integer, minimum: 1}}}
+      responses: {'200': {description: 'Configuration updated with before/after audit'}, '403': {description: 'roster.manage required'}, '409': {description: 'Stale version or overlapping hours'}}
+  /appointment-availability:
+    get:
+      operationId: findValidAppointmentSlots
+      security: [{sessionAuth: []}]
+      parameters:
+        - {in: query, name: service_code, required: true, schema: {type: string}}
+        - {in: query, name: start_date, schema: {type: string, format: date}}
+        - {in: query, name: days, schema: {type: integer, minimum: 1, maximum: 14, default: 7}}
+        - {in: query, name: step_minutes, schema: {type: integer, enum: [5, 10, 15, 20, 30, 60], default: 15}}
+        - {in: query, name: horse_id, schema: {type: string, format: uuid}}
+      responses: {'200': {description: 'Only slots satisfying configured branch hours, service duration/buffers, practitioner roster/qualifications, resource availability and overlap checks; travel, continuity and supervision are not yet configured.'}}
+  /roster/resources:
+    post:
+      operationId: createBranchScheduleResource
+      security: [{sessionAuth: []}]
+      responses: {'201': {description: 'Branch room or equipment resource recorded with audit'}, '403': {description: 'roster.manage required'}}
   /appointments:
     get:
       operationId: listAppointments
@@ -207,7 +246,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/WindowStart'}
         - {$ref: '#/components/parameters/WindowEnd'}
-      responses: {'200': {description: Up to 200 scoped appointments overlapping an explicit timezone-aware window of at most 31 days}}
+      responses: {'200': {description: 'Up to 200 scoped appointments and practitioner workload totals for an explicit timezone-aware window of at most 31 days; supports status, service, setting, arrival type, practitioner and resource filters'}}
     post:
       operationId: requestAppointment
       security: [{sessionAuth: []}]
@@ -217,8 +256,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/AppointmentRequest'}
       responses:
-        '201': {description: Requested slot, optionally linked to a lead; no clinical arrival or clearance implied}
-        '409': {description: Resource conflict or invalid appointment window}
+        '201': {description: Requested slot validated against service duration/buffers, hours, recorded roster and qualifications; optionally linked to a lead}
+        '409': {description: Resource, practitioner, horse conflict or invalid configured booking rule}
   /leads:
     get:
       operationId: listLeads
@@ -534,6 +573,7 @@ components:
       properties:
         display_name: {type: string, minLength: 1, maxLength: 160}
         code: {type: string, minLength: 1, maxLength: 32}
+        timezone_name: {type: string, default: Asia/Ulaanbaatar, description: Valid IANA timezone; controls appointment and roster local wall time}
     ContactInput:
       type: object
       required: [display_name]
@@ -673,14 +713,19 @@ components:
       type: object
       required: [action, expected_version]
       properties:
-        action: {type: string, enum: [confirm, arrive, cancel, reschedule]}
+        action: {type: string, enum: [confirm, arrive, start, no_show, complete, assign, approve_assignment, cancel, reschedule]}
         expected_version: {type: integer, minimum: 1}
-        reason: {type: string, minLength: 1, maxLength: 1000, description: Required for local cancel/reschedule actions}
-        starts_at: {type: string, format: date-time, description: Required for local reschedule}
-        ends_at: {type: string, format: date-time, description: Required for local reschedule}
+        reason: {type: string, minLength: 1, maxLength: 1000, description: Required for assignment, approval, cancellation and rescheduling}
+        decision: {type: string, enum: [approve, reject]}
+        disposition: {type: string, enum: [NO_FOLLOW_UP, CONTACT_REQUIRED, APPOINTMENT_REQUIRED, INPATIENT, REFERRED]}
+        practitioner_id: {type: [string, 'null'], format: uuid}
+        resource_id: {type: [string, 'null'], format: uuid}
+        follow_up_due_at: {type: string, format: date-time}
+        starts_at: {type: string, format: date-time, description: Required for reschedule}
+        ends_at: {type: string, format: date-time, description: Required for reschedule}
     AppointmentRequest:
       type: object
-      required: [horse_id, starts_at, ends_at]
+      required: [horse_id, starts_at, ends_at, service_code]
       properties:
         horse_id: {type: string, format: uuid}
         lead_id: {type: string, format: uuid, description: Optional branch-scoped lead reference; lead.read is also required}
@@ -688,5 +733,11 @@ components:
         resource_id: {type: [string, 'null'], format: uuid}
         starts_at: {type: string, format: date-time}
         ends_at: {type: string, format: date-time}
+        service_code: {type: string, maxLength: 80}
+        care_setting: {type: string, enum: [CLINIC_OUTPATIENT, FIELD_VISIT, EXPECTED_INPATIENT]}
+        arrival_type: {type: string, enum: [SCHEDULED, WALK_IN, EMERGENCY]}
+        urgency: {type: string, enum: [ROUTINE, URGENT, EMERGENCY]}
+        reason: {type: string, maxLength: 4000}
+        notes: {type: string, maxLength: 4000}
   securitySchemes:
     sessionAuth: {type: apiKey, in: cookie, name: sessionid}

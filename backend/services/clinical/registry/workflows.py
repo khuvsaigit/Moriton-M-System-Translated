@@ -381,13 +381,15 @@ def transition_reception_task(*, task_id: UUID, organization_id: UUID, branch_id
 
 def create_manual_reception_task(*, organization_id: UUID, branch_id: UUID, actor_id: UUID,
                                 customer_name: str = "", phone: str = "", summary: str = "",
-                                source: str = "manual", intake_details: dict | None = None) -> ReceptionTask:
-    if source not in {"manual", "call24_operator"}:
+                                source: str = "manual", intake_details: dict | None = None,
+                                source_request_id: str = "", source_revision: str = "") -> ReceptionTask:
+    if source not in {"manual", "manual_operator", "call24_operator"}:
         raise ValueError("unsupported manual reception source")
     with scoped_atomic(organization_id, branch_id):
         task = ReceptionTask.objects.create(
             organization_id=organization_id, branch_id=branch_id, created_by=actor_id,
             source=source, customer_name=customer_name.strip()[:200],
+            source_request_id=source_request_id[:120], source_revision=source_revision[:64],
             phone=phone.strip()[:32], summary=summary.strip(), intake_details=intake_details or {},
         )
         ReceptionTaskHistory.objects.create(

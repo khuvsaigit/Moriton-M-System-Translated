@@ -1,4 +1,6 @@
 """Scoped R1-R3 wiring that does not assume client-specific business policies."""
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.conf import settings
 from django.db import IntegrityError
 from django.db.models import OuterRef, Q, Subquery
@@ -11,7 +13,7 @@ from rest_framework.views import APIView
 from .api import _appointment_json, _horse_json, _scope, _task_json, _uuid, _version, _visit_json, normalize_mongolian_phone
 from .errors import api_error
 from .models import (
-    Appointment, AuditEvent, BranchProfile, Contact, Horse, HorsePartyRole,
+    Appointment, AppointmentService, BranchWorkingHours, AuditEvent, BranchProfile, Contact, Horse, HorsePartyRole,
     Lead, LeadActivity, Practitioner, PractitionerQualification, PractitionerShift,
     ReceptionTask, ScheduleResource, ServiceMembership,
 )
@@ -102,11 +104,19 @@ class CurrentSessionView(APIView):
 class BranchInput(serializers.Serializer):
     display_name = serializers.CharField(max_length=160)
     code = serializers.CharField(max_length=32)
+    timezone_name = serializers.CharField(max_length=80, default="Asia/Ulaanbaatar")
+
+    def validate_timezone_name(self, value):
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise serializers.ValidationError("Use a valid IANA timezone name.") from exc
+        return value
 
 
 def branch_json(row):
     return {"id": str(row.id), "branch_id": str(row.branch_id), "display_name": row.display_name,
-            "code": row.code, "version": row.version}
+            "code": row.code, "timezone_name": row.timezone_name, "version": row.version}
 
 
 class CurrentBranchView(APIView):
@@ -147,8 +157,9 @@ class CurrentBranchView(APIView):
                 return api_error(request, code="branch_profile_conflict", message="Profile version conflict.", status_code=409)
             before = branch_json(row)
             row.display_name, row.code = value.validated_data["display_name"], value.validated_data["code"]
+            row.timezone_name = value.validated_data["timezone_name"]
             row.version += 1
-            row.save(update_fields=["display_name", "code", "version", "updated_at"])
+            row.save(update_fields=["display_name", "code", "timezone_name", "version", "updated_at"])
             AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
                 actor_id=scope.actor_id, action="branch.profile.updated", aggregate_type="branch_profile",
                 aggregate_id=row.id, aggregate_version=row.version, correlation_id=row.id,
@@ -432,8 +443,372 @@ class AppointmentListView(APIView):
         with scoped_atomic(scope.organization_id, scope.branch_id):
             rows = Appointment.objects.filter(organization_id=scope.organization_id, branch_id=scope.branch_id,
                 starts_at__lt=window["ends_at"], ends_at__gt=window["starts_at"])
-            return Response({"items": [_appointment_json(row) for row in rows.order_by("starts_at", "id")[:200]],
-                             "limit": 200})
+            for key in ("status", "service_code", "care_setting", "arrival_type", "urgency"):
+                value = request.query_params.get(key, "").strip()
+                if value:
+                    rows = rows.filter(**{key: value[:80]})
+            for key in ("practitioner_id", "resource_id", "horse_id"):
+                value = request.query_params.get(key, "").strip()
+                if value:
+                    rows = rows.filter(**{key: _uuid(value, key)})
+            page = list(rows.select_related("horse", "practitioner", "resource").order_by("starts_at", "id")[:200])
+            active_rows = [row for row in page if row.status in {
+                Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
+                Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS,
+            }]
+            workload = {}
+            for row in active_rows:
+                if not row.practitioner_id:
+                    continue
+                key = str(row.practitioner_id)
+                bucket = workload.setdefault(key, {"practitioner_id": key, "appointments": 0,
+                    "scheduled_minutes": 0, "remaining_shift_minutes": None, "over_capacity": False})
+                bucket["appointments"] += 1
+                bucket["scheduled_minutes"] += max(0, int((row.ends_at - row.starts_at).total_seconds() // 60))
+            if workload:
+                from .models import PractitionerShift
+                shifts = PractitionerShift.objects.filter(
+                    organization_id=scope.organization_id, branch_id=scope.branch_id,
+                    practitioner_id__in=list(workload), status="SCHEDULED",
+                    starts_at__lt=window["ends_at"], ends_at__gt=window["starts_at"],
+                )
+                capacity = {}
+                for shift in shifts:
+                    start = max(shift.starts_at, window["starts_at"])
+                    end = min(shift.ends_at, window["ends_at"])
+                    capacity[str(shift.practitioner_id)] = capacity.get(str(shift.practitioner_id), 0) + max(0, int((end - start).total_seconds() // 60))
+                for key, bucket in workload.items():
+                    if key in capacity:
+                        bucket["remaining_shift_minutes"] = max(0, capacity[key] - bucket["scheduled_minutes"])
+                        bucket["over_capacity"] = bucket["scheduled_minutes"] > capacity[key]
+            return Response({"items": [_appointment_json(row) for row in page],
+                             "workload": list(workload.values()), "limit": 200,
+                             "filters": {key: request.query_params.get(key) for key in
+                                ("status", "service_code", "care_setting", "arrival_type", "urgency",
+                                 "practitioner_id", "resource_id", "horse_id") if request.query_params.get(key)}})
+
+
+class AppointmentConfigurationView(APIView):
+    """Branch-scoped services and weekly hours, managed as versioned audited records."""
+    def get(self, request):
+        try:
+            scope = _scope(request, "appointment.read")
+        except PermissionDenied:
+            try: scope = _scope(request, "roster.read")
+            except PermissionDenied: scope = _scope(request, "roster.manage")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            branch = BranchProfile.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id).first()
+            services = AppointmentService.objects.filter(
+                organization_id=scope.organization_id, branch_id=scope.branch_id,
+            ).order_by("display_name", "code")
+            hours = BranchWorkingHours.objects.filter(
+                organization_id=scope.organization_id, branch_id=scope.branch_id,
+            ).order_by("weekday", "effective_from", "id")
+            return Response({
+                "services": [{"id": str(row.id), "code": row.code, "display_name": row.display_name,
+                    "duration_minutes": row.duration_minutes, "preparation_minutes": row.preparation_minutes,
+                    "recovery_minutes": row.recovery_minutes, "qualification_codes": row.qualification_codes,
+                    "required_resource_type": row.required_resource_type,
+                    "assignment_approval_required": row.assignment_approval_required, "active": row.active,
+                    "version": row.version} for row in services],
+                "working_hours": [{"id": str(row.id), "weekday": row.weekday,
+                    "opens_at": row.opens_at.isoformat() if row.opens_at else None,
+                    "closes_at": row.closes_at.isoformat() if row.closes_at else None,
+                    "closed": row.closed, "effective_from": row.effective_from.isoformat() if row.effective_from else None,
+                    "effective_until": row.effective_until.isoformat() if row.effective_until else None,
+                    "version": row.version} for row in hours],
+                "timezone": branch.timezone_name if branch else "Asia/Ulaanbaatar",
+                "timezone_is_default": branch is None,
+            })
+
+    def post(self, request):
+        from datetime import date, time
+        scope = _scope(request, "roster.manage")
+        kind = str(request.data.get("kind", ""))
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            if kind == "service":
+                code = str(request.data.get("code", "")).strip()
+                name = str(request.data.get("display_name", "")).strip()
+                try:
+                    duration = int(request.data.get("duration_minutes", 60))
+                    prep = int(request.data.get("preparation_minutes", 0))
+                    recovery = int(request.data.get("recovery_minutes", 0))
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({"duration_minutes": "Durations must be whole minutes."}) from exc
+                qualifications = request.data.get("qualification_codes", [])
+                resource_type = str(request.data.get("required_resource_type", "")).strip()
+                assignment_approval = request.data.get("assignment_approval_required", False)
+                if not isinstance(assignment_approval, bool):
+                    raise ValidationError({"assignment_approval_required": "Use true or false."})
+                if not code or len(code) > 80 or not name or len(name) > 160:
+                    raise ValidationError({"service": "Provide a service code (80 characters max) and display name (160 max)."})
+                if not 1 <= duration <= 1440 or not 0 <= prep <= 1440 or not 0 <= recovery <= 1440:
+                    raise ValidationError({"duration_minutes": "Use a duration from 1 to 1440 minutes; buffers may be 0 to 1440."})
+                if not isinstance(qualifications, list) or any(not isinstance(item, str) or not item.strip() or len(item) > 80 for item in qualifications):
+                    raise ValidationError({"qualification_codes": "Provide a list of non-empty qualification codes (80 characters max each)."})
+                if AppointmentService.objects.filter(organization_id=scope.organization_id,
+                        branch_id=scope.branch_id, code=code).exists():
+                    return api_error(request, code="service_code_exists",
+                        message="A service with this code already exists in this branch.", status_code=409)
+                row = AppointmentService.objects.create(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, created_by=scope.actor_id, code=code,
+                    display_name=name, duration_minutes=duration, preparation_minutes=prep,
+                    recovery_minutes=recovery, qualification_codes=sorted(set(item.strip() for item in qualifications)),
+                    required_resource_type=resource_type[:40], assignment_approval_required=assignment_approval)
+                details = {"code": code, "display_name": name, "duration_minutes": duration,
+                    "preparation_minutes": prep, "recovery_minutes": recovery,
+                    "qualification_codes": row.qualification_codes, "required_resource_type": row.required_resource_type,
+                    "assignment_approval_required": row.assignment_approval_required}
+                action, aggregate_type = "appointment.service_configured", "appointment_service"
+            elif kind == "working_hours":
+                try:
+                    weekday = int(request.data.get("weekday"))
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({"weekday": "Use 0 for Monday through 6 for Sunday."}) from exc
+                if weekday not in range(7):
+                    raise ValidationError({"weekday": "Use 0 for Monday through 6 for Sunday."})
+                closed = bool(request.data.get("closed", False))
+                def parse_time_value(key):
+                    value = str(request.data.get(key, "")).strip()
+                    try:
+                        return time.fromisoformat(value) if value else None
+                    except ValueError as exc:
+                        raise ValidationError({key: "Use a local time in HH:MM format."}) from exc
+                opens_at, closes_at = parse_time_value("opens_at"), parse_time_value("closes_at")
+                if not closed and (opens_at is None or closes_at is None or closes_at <= opens_at):
+                    raise ValidationError({"opens_at": "For open days, provide a closing time later than the opening time."})
+                def parse_date_value(key):
+                    value = str(request.data.get(key, "")).strip()
+                    if not value: return None
+                    try: return date.fromisoformat(value)
+                    except ValueError as exc: raise ValidationError({key: "Use YYYY-MM-DD."}) from exc
+                effective_from, effective_until = parse_date_value("effective_from"), parse_date_value("effective_until")
+                if effective_from and effective_until and effective_until < effective_from:
+                    raise ValidationError({"effective_until": "Must be on or after the start date."})
+                new_start, new_end = effective_from or date.min, effective_until or date.max
+                for prior in BranchWorkingHours.objects.filter(organization_id=scope.organization_id,
+                        branch_id=scope.branch_id, weekday=weekday):
+                    old_start, old_end = prior.effective_from or date.min, prior.effective_until or date.max
+                    if old_start <= new_end and old_end >= new_start:
+                        return api_error(request, code="working_hours_overlap",
+                            message="Working-hours effective dates overlap an existing rule for this weekday.", status_code=409)
+                row = BranchWorkingHours.objects.create(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, created_by=scope.actor_id, weekday=weekday,
+                    opens_at=opens_at, closes_at=closes_at, closed=closed,
+                    effective_from=effective_from, effective_until=effective_until)
+                details = {"weekday": weekday, "opens_at": opens_at.isoformat() if opens_at else None,
+                    "closes_at": closes_at.isoformat() if closes_at else None, "closed": closed,
+                    "effective_from": effective_from.isoformat() if effective_from else None,
+                    "effective_until": effective_until.isoformat() if effective_until else None}
+                action, aggregate_type = "appointment.working_hours_configured", "branch_working_hours"
+            else:
+                raise ValidationError({"kind": "Choose service or working_hours."})
+            AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                actor_id=scope.actor_id, action=action, aggregate_type=aggregate_type,
+                aggregate_id=row.id, aggregate_version=row.version, correlation_id=row.id, details=details)
+        return Response({"id": str(row.id), "kind": kind, "version": row.version, **details}, status=201)
+
+
+class AppointmentConfigurationItemView(APIView):
+    def patch(self, request, kind, row_id):
+        from datetime import date, time
+        scope = _scope(request, "roster.manage")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            if kind == "service":
+                row = AppointmentService.objects.select_for_update().filter(pk=row_id,
+                    organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+            elif kind == "working-hours":
+                row = BranchWorkingHours.objects.select_for_update().filter(pk=row_id,
+                    organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+            else:
+                raise NotFound("Configuration kind not found.")
+            if row is None:
+                raise NotFound("Configuration record not found in this branch.")
+            if row.version != _version(request.data):
+                return api_error(request, code="configuration_conflict", message="Configuration changed; refresh and retry.", status_code=409)
+            before = {field: (getattr(row, field).isoformat() if hasattr(getattr(row, field), "isoformat") else getattr(row, field))
+                for field in ("code", "display_name", "duration_minutes", "preparation_minutes", "recovery_minutes",
+                    "qualification_codes", "required_resource_type", "assignment_approval_required", "active",
+                    "weekday", "opens_at", "closes_at", "closed", "effective_from", "effective_until") if hasattr(row, field)}
+            if kind == "service":
+                updates = {}
+                for field, maximum in (("display_name", 160), ("code", 80), ("required_resource_type", 40)):
+                    if field in request.data:
+                        value = str(request.data[field]).strip()
+                        if not value or len(value) > maximum:
+                            raise ValidationError({field: f"Provide a non-empty value of at most {maximum} characters."})
+                        updates[field] = value
+                for field in ("duration_minutes", "preparation_minutes", "recovery_minutes"):
+                    if field in request.data:
+                        try: updates[field] = int(request.data[field])
+                        except (TypeError, ValueError) as exc: raise ValidationError({field: "Use whole minutes."}) from exc
+                if "duration_minutes" in updates and not 1 <= updates["duration_minutes"] <= 1440:
+                    raise ValidationError({"duration_minutes": "Use 1–1440 minutes."})
+                if any(field in updates and not 0 <= updates[field] <= 1440 for field in ("preparation_minutes", "recovery_minutes")):
+                    raise ValidationError({"preparation_minutes": "Buffers must be 0–1440 minutes."})
+                if "qualification_codes" in request.data:
+                    values = request.data["qualification_codes"]
+                    if not isinstance(values, list) or any(not isinstance(item, str) or not item.strip() for item in values):
+                        raise ValidationError({"qualification_codes": "Use a list of non-empty qualification codes."})
+                    updates["qualification_codes"] = sorted(set(item.strip() for item in values))
+                for field in ("assignment_approval_required", "active"):
+                    if field in request.data:
+                        if not isinstance(request.data[field], bool):
+                            raise ValidationError({field: "Use true or false."})
+                        updates[field] = request.data[field]
+                for field, value in updates.items(): setattr(row, field, value)
+                action, aggregate = "appointment.service_updated", "appointment_service"
+            else:
+                updates = {}
+                if "weekday" in request.data:
+                    try: updates["weekday"] = int(request.data["weekday"])
+                    except (TypeError, ValueError) as exc: raise ValidationError({"weekday": "Use 0–6."}) from exc
+                    if updates["weekday"] not in range(7): raise ValidationError({"weekday": "Use 0–6."})
+                for field in ("opens_at", "closes_at"):
+                    if field in request.data:
+                        raw = str(request.data[field]).strip()
+                        try: updates[field] = time.fromisoformat(raw) if raw else None
+                        except ValueError as exc: raise ValidationError({field: "Use HH:MM."}) from exc
+                if "closed" in request.data:
+                    if not isinstance(request.data["closed"], bool): raise ValidationError({"closed": "Use true or false."})
+                    updates["closed"] = request.data["closed"]
+                for field in ("effective_from", "effective_until"):
+                    if field in request.data:
+                        raw = str(request.data[field]).strip()
+                        try: updates[field] = date.fromisoformat(raw) if raw else None
+                        except ValueError as exc: raise ValidationError({field: "Use YYYY-MM-DD."}) from exc
+                closed = updates.get("closed", row.closed)
+                opens = updates.get("opens_at", row.opens_at); closes = updates.get("closes_at", row.closes_at)
+                new_weekday = updates.get("weekday", row.weekday)
+                new_start = updates.get("effective_from", row.effective_from) or date.min
+                new_end = updates.get("effective_until", row.effective_until) or date.max
+                if new_end < new_start:
+                    raise ValidationError({"effective_until": "Must be on or after the start date."})
+                if not closed and (opens is None or closes is None or closes <= opens):
+                    raise ValidationError({"closes_at": "Opening hours must end after they start."})
+                for prior in BranchWorkingHours.objects.filter(organization_id=scope.organization_id,
+                        branch_id=scope.branch_id, weekday=new_weekday).exclude(pk=row.id):
+                    old_start, old_end = prior.effective_from or date.min, prior.effective_until or date.max
+                    if old_start <= new_end and old_end >= new_start:
+                        return api_error(request, code="working_hours_overlap",
+                            message="Working-hours effective dates overlap another rule for this weekday.", status_code=409)
+                for field, value in updates.items(): setattr(row, field, value)
+                action, aggregate = "appointment.working_hours_updated", "branch_working_hours"
+            row.version += 1
+            row.save()
+            after = {field: (getattr(row, field).isoformat() if hasattr(getattr(row, field), "isoformat") else getattr(row, field))
+                for field in before}
+            AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                actor_id=scope.actor_id, action=action, aggregate_type=aggregate, aggregate_id=row.id,
+                aggregate_version=row.version, correlation_id=row.id, details={"before": before, "after": after})
+            return Response({"id": str(row.id), "kind": kind, "version": row.version, **after})
+
+
+class AppointmentAvailabilityView(APIView):
+    """Return only configured, service-qualified slots; all timestamps carry branch offset."""
+    def get(self, request):
+        scope = _scope(request, "appointment.read")
+        service_code = request.query_params.get("service_code", "").strip()
+        try:
+            days = int(request.query_params.get("days", 7))
+            step = int(request.query_params.get("step_minutes", 15))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"days": "Use integer days and slot steps."}) from exc
+        if not 1 <= days <= 14 or step not in {5, 10, 15, 20, 30, 60}:
+            raise ValidationError({"days": "Choose 1–14 days and a 5, 10, 15, 20, 30 or 60 minute step."})
+        raw_date = request.query_params.get("start_date", "").strip()
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            branch = BranchProfile.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id).first()
+        zone = ZoneInfo(branch.timezone_name if branch else "Asia/Ulaanbaatar")
+        try:
+            first_day = date.fromisoformat(raw_date) if raw_date else timezone.now().astimezone(zone).date()
+        except ValueError as exc:
+            raise ValidationError({"start_date": "Use YYYY-MM-DD."}) from exc
+        horse_id = _uuid(request.query_params["horse_id"], "horse_id") if request.query_params.get("horse_id") else None
+        range_start = datetime.combine(first_day, time.min, tzinfo=zone)
+        range_end = datetime.combine(first_day + timedelta(days=days), time.min, tzinfo=zone)
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            service = AppointmentService.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, code=service_code, active=True).first()
+            if service is None:
+                raise ValidationError({"service_code": "Choose an active service configured for this branch."})
+            if horse_id and not Horse.objects.filter(pk=horse_id, organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, merged_into__isnull=True).exists():
+                raise NotFound("Horse not found in the active branch.")
+            hours = list(BranchWorkingHours.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id))
+            if not hours:
+                return Response({"items": [], "timezone": str(zone), "step_minutes": step,
+                    "message": "Branch working hours must be configured before valid slots can be offered."})
+            people = list(Practitioner.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, active=True).order_by("display_name", "id"))
+            shifts = list(PractitionerShift.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, status="SCHEDULED", starts_at__lt=range_end,
+                ends_at__gt=range_start))
+            qualifications = list(PractitionerQualification.objects.filter(
+                organization_id=scope.organization_id, branch_id=scope.branch_id,
+                practitioner_id__in=[person.id for person in people],
+                code__in=service.qualification_codes))
+            resources = list(ScheduleResource.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, active=True))
+            appointments = list(Appointment.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
+                    Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
+                starts_at__lt=range_end, ends_at__gt=range_start))
+            slots = []
+            length = service.duration_minutes + service.preparation_minutes + service.recovery_minutes
+            for day_offset in range(days):
+                day = first_day + timedelta(days=day_offset)
+                day_hours = [row for row in hours if row.weekday == day.weekday()
+                    and (row.effective_from is None or row.effective_from <= day)
+                    and (row.effective_until is None or row.effective_until >= day)]
+                if not day_hours:
+                    continue
+                day_rule = sorted(day_hours, key=lambda row: (row.effective_from is not None,
+                    row.effective_from or date.min), reverse=True)[0]
+                if day_rule.closed or not day_rule.opens_at or not day_rule.closes_at:
+                    continue
+                start_minute = day_rule.opens_at.hour * 60 + day_rule.opens_at.minute
+                close_minute = day_rule.closes_at.hour * 60 + day_rule.closes_at.minute
+                cursor = ((start_minute + step - 1) // step) * step
+                while cursor + length <= close_minute:
+                    start = datetime.combine(day, time(cursor // 60, cursor % 60), tzinfo=zone)
+                    end = start + timedelta(minutes=length)
+                    if start < range_start or start >= range_end:
+                        cursor += step; continue
+                    eligible = []
+                    for person in people:
+                        on_duty = any(row.practitioner_id == person.id and row.starts_at <= start and row.ends_at >= end for row in shifts)
+                        if not on_duty:
+                            continue
+                        codes = {row.code for row in qualifications if row.practitioner_id == person.id
+                            and row.valid_from <= start and (row.valid_until is None or row.valid_until >= end)}
+                        if not set(service.qualification_codes).issubset(codes):
+                            continue
+                        if any(row.practitioner_id == person.id and row.starts_at < end and row.ends_at > start for row in appointments):
+                            continue
+                        if horse_id and any(row.horse_id == horse_id and row.starts_at < end and row.ends_at > start for row in appointments):
+                            continue
+                        workload = sum(1 for row in appointments if row.practitioner_id == person.id
+                            and row.starts_at.astimezone(zone).date() == start.date())
+                        eligible.append({"id": str(person.id), "display_name": person.display_name,
+                            "recommendation_reasons": ["qualified", "on roster", "no practitioner conflict"],
+                            "appointments_that_day": workload})
+                    eligible.sort(key=lambda row: (row["appointments_that_day"], row["display_name"].casefold()))
+                    available_resources = [row for row in resources if (not service.required_resource_type
+                        or row.resource_type == service.required_resource_type)
+                        and not any(item.resource_id == row.id and item.starts_at < end and item.ends_at > start for item in appointments)]
+                    if eligible and (not service.required_resource_type or available_resources):
+                        slots.append({"starts_at": start.isoformat(), "ends_at": end.isoformat(),
+                            "service_code": service.code, "practitioners": eligible,
+                            "resources": [{"id": str(row.id), "name": row.name, "resource_type": row.resource_type}
+                                for row in available_resources]})
+                    cursor += step
+            return Response({"items": slots, "timezone": str(zone), "step_minutes": step,
+                "duration_minutes": length, "service_code": service.code,
+                "note": "Only branch hours, recorded roster, configured qualification, resource and overlap rules are applied. Travel, supervision and continuity rules are not configured."})
 
 
 LEAD_STATUSES = {value for value, _label in Lead.Status.choices}
@@ -446,7 +821,8 @@ LEAD_MANUAL_STATUSES = {
 
 
 def _lead_json(row):
-    latest_contact = row.activities.filter(kind="contact_attempt").order_by("-occurred_at", "-id").first()
+    latest_contact = row.activities.filter(kind__in=["contact_attempt", "appointment_completed", "appointment_no_show",
+        "appointment_cancelled", "appointment_rescheduled"]).order_by("-occurred_at", "-id").first()
     intake_rows = list(row.reception_tasks.order_by("created_at", "id"))
     appointments = list(row.appointments.order_by("starts_at", "id"))
     now = timezone.now()
@@ -510,7 +886,8 @@ class LeadListCreateView(APIView):
             if assignee:
                 rows = rows.filter(assigned_to=_uuid(assignee, "assigned_to"))
             if request.query_params.get("overdue", "").lower() in {"1", "true", "yes"}:
-                latest_contact = LeadActivity.objects.filter(lead_id=OuterRef("pk"), kind="contact_attempt").order_by("-occurred_at", "-id")
+                latest_contact = LeadActivity.objects.filter(lead_id=OuterRef("pk"), kind__in=["contact_attempt",
+                    "appointment_completed", "appointment_no_show", "appointment_cancelled", "appointment_rescheduled"]).order_by("-occurred_at", "-id")
                 rows = rows.annotate(latest_contact_due=Subquery(latest_contact.values("next_contact_at")[:1])).filter(latest_contact_due__lt=timezone.now())
             items = [_lead_json(row) for row in rows.prefetch_related("reception_tasks", "activities", "appointments").order_by("-updated_at", "id")[:100]]
         return Response({"items": items, "limit": 100,
@@ -799,7 +1176,7 @@ class RosterReadView(APIView):
                     "valid_from": row.valid_from.isoformat(),
                     "valid_until": row.valid_until.isoformat() if row.valid_until else None}
                     for row in quals.order_by("practitioner_id", "code", "id")[:500]],
-                "resources": [{"id": str(row.id), "name": row.name, "active": row.active}
+                "resources": [{"id": str(row.id), "name": row.name, "resource_type": row.resource_type, "active": row.active}
                     for row in resources],
                 "limits": {"practitioners": 100, "shifts": 500, "qualifications": 500, "resources": 100},
                 "client_rules_pending": True})
@@ -808,7 +1185,6 @@ class RosterReadView(APIView):
 class RosterPractitionerCreateView(APIView):
     def post(self, request):
         scope = _scope(request, "roster.manage")
-        require_local_prototype()
         name = str(request.data.get("display_name", "")).strip()
         if not name or len(name) > 200:
             raise ValidationError({"display_name": "Enter a practitioner name (up to 200 characters)."})
@@ -822,11 +1198,29 @@ class RosterPractitionerCreateView(APIView):
         return Response({"id": str(row.id), "display_name": row.display_name, "active": row.active}, status=201)
 
 
+class RosterResourceCreateView(APIView):
+    def post(self, request):
+        scope = _scope(request, "roster.manage")
+        name = str(request.data.get("name", "")).strip()
+        resource_type = str(request.data.get("resource_type", "")).strip()
+        if not name or len(name) > 160 or not resource_type or len(resource_type) > 40:
+            raise ValidationError({"resource": "Enter a resource name (160 characters max) and type (40 max)."})
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            row = ScheduleResource.objects.create(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, created_by=scope.actor_id, name=name,
+                resource_type=resource_type)
+            AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                actor_id=scope.actor_id, action="roster.resource.created", aggregate_type="schedule_resource",
+                aggregate_id=row.id, aggregate_version=row.version, correlation_id=row.id,
+                details={"name": name, "resource_type": resource_type})
+        return Response({"id": str(row.id), "name": row.name, "resource_type": row.resource_type,
+                         "active": row.active, "version": row.version}, status=201)
+
+
 class RosterEntryCreateView(APIView):
     def post(self, request, practitioner_id):
         from django.utils.dateparse import parse_datetime
         scope = _scope(request, "roster.manage")
-        require_local_prototype()
         kind = str(request.data.get("kind", ""))
         def aware(key):
             value = parse_datetime(str(request.data.get(key, "")))

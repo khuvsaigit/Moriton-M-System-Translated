@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 from datetime import timezone as datetime_timezone
 from uuid import UUID
 
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
@@ -28,8 +29,9 @@ from .pharmacy import (
 )
 from .security import authorize, scoped_atomic
 from .scheduling import (
-    cancel_appointment, confirm_appointment, mark_appointment_arrived,
-    request_appointment, reschedule_appointment,
+    approve_appointment_assignment, assign_appointment, cancel_appointment, check_in_appointment, complete_appointment,
+    confirm_appointment, mark_appointment_arrived, mark_appointment_no_show,
+    request_appointment, reschedule_appointment, start_appointment,
 )
 from .workflows import (
     DomainConflict,
@@ -97,6 +99,7 @@ def _task_json(task: ReceptionTask) -> dict:
     phone_suffix = phone_digits[-5:].zfill(5)
     readable_intake_id = f"I{submitted_date}-{unique_suffix}{phone_suffix}"
     return {"id": str(task.id), "intake_id": readable_intake_id,
+            "branch_id": str(task.branch_id),
             "source": task.source, "source_request_id": task.source_request_id,
             "status": task.status, "customer_name": task.customer_name, "phone": task.phone,
             "summary": task.summary, "intake_details": task.intake_details,
@@ -297,21 +300,61 @@ def _appointment_json(appointment: Appointment) -> dict:
             "confirmed_by": str(appointment.confirmed_by) if appointment.confirmed_by else None,
             "arrived_at": appointment.arrived_at.isoformat() if appointment.arrived_at else None,
             "arrival_recorded_by": str(appointment.arrival_recorded_by) if appointment.arrival_recorded_by else None,
+            "care_setting": appointment.care_setting, "arrival_type": appointment.arrival_type,
+            "service_code": appointment.service_code, "reason": appointment.reason,
+            "urgency": appointment.urgency, "appointment_contact": appointment.appointment_contact,
+            "notes": appointment.notes, "cancellation_reason": appointment.cancellation_reason,
+            "no_show_at": appointment.no_show_at.isoformat() if appointment.no_show_at else None,
+            "completion_disposition": appointment.completion_disposition,
+            "completion_notes": appointment.completion_notes,
+            "follow_up_due_at": appointment.follow_up_due_at.isoformat() if appointment.follow_up_due_at else None,
+            "follow_up_owner": str(appointment.follow_up_owner) if appointment.follow_up_owner else None,
+            "assignment_pending": appointment.assignment_pending,
+            "assignment_reason": appointment.assignment_reason,
+            "assignment_approved_by": str(appointment.assignment_approved_by) if appointment.assignment_approved_by else None,
+            "assignment_approved_at": appointment.assignment_approved_at.isoformat() if appointment.assignment_approved_at else None,
+            "calendly_reference": appointment.calendly_reference, "sync_state": appointment.sync_state,
             "version": appointment.version,
             "visit_created": False, "clinical_clearance_granted": False}
 
 
 class AppointmentActionView(APIView):
     actions = {"confirm": ("appointment.confirm", confirm_appointment),
-               "arrive": ("appointment.arrive", mark_appointment_arrived)}
+               "arrive": ("appointment.arrive", mark_appointment_arrived),
+               "start": ("appointment.start", start_appointment)}
 
     def post(self, request, appointment_id):
         action = str(request.data.get("action", ""))
+        if action in {"assign", "approve_assignment"}:
+            permission = "appointment.assign" if action == "assign" else "appointment.assignment_approve"
+            scope = _scope(request, permission)
+            reason = str(request.data.get("reason", "")).strip()
+            try:
+                if action == "assign":
+                    appointment = assign_appointment(
+                        appointment_id=appointment_id, organization_id=scope.organization_id,
+                        branch_id=scope.branch_id, actor_id=scope.actor_id,
+                        expected_version=_version(request.data),
+                        practitioner_id=_uuid(request.data["practitioner_id"], "practitioner_id") if request.data.get("practitioner_id") else None,
+                        resource_id=_uuid(request.data["resource_id"], "resource_id") if request.data.get("resource_id") else None,
+                        reason=reason)
+                else:
+                    appointment = approve_appointment_assignment(
+                        appointment_id=appointment_id, organization_id=scope.organization_id,
+                        branch_id=scope.branch_id, actor_id=scope.actor_id,
+                        expected_version=_version(request.data), decision=str(request.data.get("decision", "")),
+                        reason=reason)
+            except Appointment.DoesNotExist as exc:
+                raise NotFound("Appointment not found.") from exc
+            except (Practitioner.DoesNotExist, ScheduleResource.DoesNotExist) as exc:
+                raise NotFound("Selected practitioner or resource was not found in this branch.") from exc
+            except ValueError as exc:
+                return api_error(request, code="appointment_conflict", message=str(exc), status_code=409)
+            return Response(_appointment_json(appointment))
         if action in {"cancel", "reschedule"}:
             from rest_framework import serializers
-            from .release_api import read_window, require_local_prototype
+            from .release_api import read_window
             scope = _scope(request, "appointment." + action)
-            require_local_prototype()
             reason = serializers.CharField(max_length=1000).run_validation(request.data.get("reason"))
             try:
                 args = {"appointment_id": appointment_id, "organization_id": scope.organization_id,
@@ -323,6 +366,50 @@ class AppointmentActionView(APIView):
                     appointment = cancel_appointment(**args)
             except (Appointment.DoesNotExist, Practitioner.DoesNotExist, ScheduleResource.DoesNotExist) as exc:
                 raise NotFound("Appointment or active resource not found in this branch.") from exc
+            except ValueError as exc:
+                return api_error(request, code="appointment_conflict", message=str(exc), status_code=409)
+            return Response(_appointment_json(appointment))
+        if action == "no_show":
+            scope = _scope(request, "appointment.no_show")
+            try:
+                appointment = mark_appointment_no_show(
+                    appointment_id=appointment_id, organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, actor_id=scope.actor_id,
+                    expected_version=_version(request.data), notes=str(request.data.get("notes", ""))[:4000],
+                )
+            except Appointment.DoesNotExist as exc:
+                raise NotFound("Appointment not found.") from exc
+            except ValueError as exc:
+                return api_error(request, code="appointment_conflict", message=str(exc), status_code=409)
+            return Response(_appointment_json(appointment))
+        if action == "check_in":
+            scope = _scope(request, "appointment.arrive")
+            _scope(request, "visit.create")
+            _scope(request, "visit.arrive")
+            try:
+                appointment = check_in_appointment(appointment_id=appointment_id,
+                    organization_id=scope.organization_id, branch_id=scope.branch_id,
+                    actor_id=scope.actor_id, expected_version=_version(request.data))
+            except Appointment.DoesNotExist as exc:
+                raise NotFound("Appointment not found.") from exc
+            except ValueError as exc:
+                return api_error(request, code="appointment_conflict", message=str(exc), status_code=409)
+            return Response(_appointment_json(appointment))
+        if action == "complete":
+            scope = _scope(request, "appointment.complete")
+            due_at = parse_datetime(str(request.data.get("follow_up_due_at", ""))) if request.data.get("follow_up_due_at") else None
+            if request.data.get("follow_up_due_at") and (due_at is None or due_at.utcoffset() is None):
+                raise ValidationError({"follow_up_due_at": "Use an ISO timestamp with an explicit timezone offset."})
+            try:
+                appointment = complete_appointment(
+                    appointment_id=appointment_id, organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, actor_id=scope.actor_id,
+                    expected_version=_version(request.data), disposition=str(request.data.get("disposition", "")),
+                    notes=str(request.data.get("notes", ""))[:4000], follow_up_due_at=due_at,
+                    follow_up_owner=_uuid(request.data["follow_up_owner"], "follow_up_owner") if request.data.get("follow_up_owner") else None,
+                )
+            except Appointment.DoesNotExist as exc:
+                raise NotFound("Appointment not found.") from exc
             except ValueError as exc:
                 return api_error(request, code="appointment_conflict", message=str(exc), status_code=409)
             return Response(_appointment_json(appointment))
@@ -351,6 +438,9 @@ class AppointmentRequestView(APIView):
 
     def post(self, request):
         scope = _scope(request, "appointment.request")
+        request_key = str(request.data.get("idempotency_key", "")).strip()
+        if not request_key or len(request_key) > 120:
+            raise ValidationError({"idempotency_key": "A retry key of up to 120 characters is required."})
         if request.data.get("lead_id"):
             linked_scope = _scope(request, "lead.read")
             if (linked_scope.organization_id, linked_scope.branch_id) != (scope.organization_id, scope.branch_id):
@@ -363,6 +453,18 @@ class AppointmentRequestView(APIView):
         if starts_at.utcoffset() is None or ends_at.utcoffset() is None:
             raise ValidationError({"starts_at": ["Timestamp must include a timezone offset."],
                                    "ends_at": ["Timestamp must include a timezone offset."]})
+        payload = {key: request.data.get(key) for key in (
+            "horse_id", "lead_id", "practitioner_id", "resource_id", "starts_at", "ends_at",
+            "care_setting", "arrival_type", "service_code", "reason", "urgency", "appointment_contact", "notes")}
+        fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            existing = Appointment.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, request_key=request_key).first()
+            if existing:
+                if existing.request_fingerprint != fingerprint:
+                    return api_error(request, code="idempotency_conflict",
+                        message="This retry key was already used with different appointment details.", status_code=409)
+                return Response(_appointment_json(existing), status=status.HTTP_200_OK)
         try:
             appointment = request_appointment(
                 organization_id=scope.organization_id, branch_id=scope.branch_id,
@@ -371,7 +473,23 @@ class AppointmentRequestView(APIView):
                 practitioner_id=_uuid(request.data["practitioner_id"], "practitioner_id") if request.data.get("practitioner_id") else None,
                 resource_id=_uuid(request.data["resource_id"], "resource_id") if request.data.get("resource_id") else None,
                 lead_id=_uuid(request.data["lead_id"], "lead_id") if request.data.get("lead_id") else None,
+                care_setting=str(request.data.get("care_setting", "CLINIC_OUTPATIENT"))[:32],
+                arrival_type=str(request.data.get("arrival_type", "SCHEDULED"))[:24],
+                service_code=str(request.data.get("service_code", ""))[:80],
+                reason=str(request.data.get("reason", ""))[:4000],
+                urgency=str(request.data.get("urgency", "ROUTINE"))[:24],
+                appointment_contact=str(request.data.get("appointment_contact", ""))[:200],
+                notes=str(request.data.get("notes", ""))[:4000],
+                request_key=request_key, request_fingerprint=fingerprint,
             )
+        except IntegrityError:
+            with scoped_atomic(scope.organization_id, scope.branch_id):
+                existing = Appointment.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, request_key=request_key).first()
+                if existing and existing.request_fingerprint == fingerprint:
+                    return Response(_appointment_json(existing), status=status.HTTP_200_OK)
+            return api_error(request, code="idempotency_conflict",
+                message="The appointment retry key collided with another request.", status_code=409)
         except (Horse.DoesNotExist, Lead.DoesNotExist, Practitioner.DoesNotExist, ScheduleResource.DoesNotExist) as exc:
             raise NotFound("Horse, lead, practitioner or resource not found in this organization and branch.") from exc
         except ValueError as exc:
@@ -460,13 +578,35 @@ class ReceptionTaskListCreateView(APIView):
             query = request.query_params.get("q", "").strip()[:120]
             status_filter = request.query_params.get("status", "").strip()
             source_filter = request.query_params.get("source", "").strip()
+            phone_filter = request.query_params.get("phone", "").strip()[:32]
+            assignee = request.query_params.get("assigned_to", "").strip()
             if query:
                 from django.db.models import Q
-                tasks = tasks.filter(Q(customer_name__icontains=query) | Q(phone__icontains=query) | Q(summary__icontains=query))
+                tasks = tasks.filter(Q(customer_name__icontains=query) | Q(phone__icontains=query) | Q(summary__icontains=query)
+                    | Q(intake_details__requested_service__icontains=query))
             if status_filter:
+                if status_filter not in ReceptionTask.Status.values:
+                    raise ValidationError({"status": "Unknown intake status."})
                 tasks = tasks.filter(status=status_filter)
             if source_filter:
                 tasks = tasks.filter(source=source_filter[:32])
+            if phone_filter:
+                tasks = tasks.filter(phone__icontains=phone_filter)
+            if assignee:
+                tasks = tasks.filter(assigned_to=_uuid(assignee, "assigned_to"))
+            for key, lookup in (("submitted_after", "created_at__gte"), ("submitted_before", "created_at__lte")):
+                raw = request.query_params.get(key, "").strip()
+                if raw:
+                    parsed = parse_datetime(raw)
+                    if parsed is None or parsed.utcoffset() is None:
+                        raise ValidationError({key: "Use an ISO timestamp with an explicit timezone offset."})
+                    tasks = tasks.filter(**{lookup: parsed})
+            if request.query_params.get("overdue", "").lower() in {"1", "true", "yes"}:
+                from django.db.models import OuterRef, Subquery
+                from .models import LeadActivity
+                latest = LeadActivity.objects.filter(lead_id=OuterRef("lead_id"), kind__in=["contact_attempt",
+                    "appointment_completed", "appointment_no_show", "appointment_cancelled", "appointment_rescheduled"]).order_by("-occurred_at", "-id")
+                tasks = tasks.annotate(next_follow_up=Subquery(latest.values("next_contact_at")[:1])).filter(next_follow_up__lt=timezone.now())
             tasks = tasks.order_by("-created_at")[:100]
             items = [_task_json(task) for task in tasks]
         return Response({"items": items, "next": None})
@@ -474,10 +614,19 @@ class ReceptionTaskListCreateView(APIView):
     def post(self, request):
         data = request.data
         source = str(data.get("source", "manual")).strip() or "manual"
-        if source not in {"manual", "call24_operator"}:
-            raise ValidationError({"source": "Use manual or call24_operator for manually entered reception records."})
-        scope = _scope(request, "call24.intake.create" if source == "call24_operator" else "reception.create")
+        if source not in {"manual", "manual_operator", "call24_operator"}:
+            raise ValidationError({"source": "Use manual or manual_operator for manually entered reception records."})
+        operator_intake = source in {"manual_operator", "call24_operator"}
+        if operator_intake:
+            try:
+                scope = _scope(request, "intake.operator.create")
+            except PermissionDenied:
+                # Existing memberships retain the legacy grant during migration.
+                scope = _scope(request, "call24.intake.create")
+        else:
+            scope = _scope(request, "reception.create")
         intake_details = data.get("intake_details", {})
+        intake_branch_id = scope.branch_id
         if not isinstance(intake_details, dict):
             raise ValidationError({"intake_details": "Provide an object of supported optional call details."})
         allowed_details = {"branch_hint", "caller_address", "province", "district", "preferred_branch_id", "preferred_at_local", "requested_service",
@@ -495,15 +644,16 @@ class ReceptionTaskListCreateView(APIView):
             if value:
                 cleaned_details[key] = value
         preferred_branch_id = intake_details.get("preferred_branch_id")
-        if source == "call24_operator":
+        if operator_intake:
             preferred_branch = _uuid(preferred_branch_id, "intake_details.preferred_branch_id")
             now = timezone.now()
             membership = ServiceMembership.objects.filter(
                 organization_id=scope.organization_id, branch_id=preferred_branch,
                 actor_id=scope.actor_id, active=True,
             ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now)).first()
-            if membership is None or "branch.read" not in (membership.permissions or []):
-                raise PermissionDenied("Choose a branch available to your active branch.read memberships.")
+            permissions = set(membership.permissions or []) if membership else set()
+            if membership is None or "branch.read" not in permissions or not ({"intake.operator.create", "call24.intake.create"} & permissions):
+                raise PermissionDenied("Choose a branch where your account has call intake permission.")
             with scoped_atomic(scope.organization_id, preferred_branch):
                 registered_branch = BranchProfile.objects.filter(
                     organization_id=scope.organization_id, branch_id=preferred_branch,
@@ -511,23 +661,53 @@ class ReceptionTaskListCreateView(APIView):
             if registered_branch is None:
                 raise ValidationError({"intake_details.preferred_branch_id": "Choose a registered branch."})
             cleaned_details["preferred_branch_id"] = str(preferred_branch)
+            intake_branch_id = preferred_branch
         for key in ("preferred_at_local", "call_occurred_at_local"):
             value = str(intake_details.get(key, "")).strip()
             if value:
                 cleaned_details[key] = value
-        if source == "call24_operator" and not str(data.get("phone", "")).strip():
+        if operator_intake and not str(data.get("phone", "")).strip():
             raise ValidationError({"phone": "A caller phone number is required for this intake."})
         normalized_phone = normalize_mongolian_phone(data.get("phone"))
-        if source == "call24_operator" and not normalized_phone:
+        if operator_intake and not normalized_phone:
             raise ValidationError({"phone": "Enter a Mongolian number as +976 followed by exactly 8 digits."})
-        with scoped_atomic(scope.organization_id, scope.branch_id):
-            task = create_manual_reception_task(
-                organization_id=scope.organization_id, branch_id=scope.branch_id,
-                actor_id=scope.actor_id, customer_name=str(data.get("customer_name", "")),
-                phone=normalized_phone if source == "call24_operator" else str(data.get("phone", "")),
-                summary=str(data.get("summary", "")),
-                source=source, intake_details=cleaned_details,
-            )
+        idempotency_key = str(data.get("idempotency_key", "")).strip()
+        if idempotency_key and len(idempotency_key) > 120:
+            raise ValidationError({"idempotency_key": "Maximum length is 120 characters."})
+        if operator_intake and not idempotency_key:
+            raise ValidationError({"idempotency_key": "A retry key is required for safe submission."})
+        fingerprint = hashlib.sha256(json.dumps([
+            str(data.get("customer_name", "")).strip(), normalized_phone,
+            str(data.get("summary", "")).strip(), cleaned_details,
+        ], sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        with scoped_atomic(scope.organization_id, intake_branch_id):
+            existing = (ReceptionTask.objects.filter(organization_id=scope.organization_id,
+                branch_id=intake_branch_id, source=source, source_request_id=idempotency_key).first()
+                if idempotency_key else None)
+            if existing:
+                if existing.source_revision != fingerprint:
+                    return api_error(request, code="idempotency_conflict",
+                        message="This retry key was already used with different intake details.", status_code=409)
+                return Response(_task_json(existing), status=status.HTTP_200_OK)
+            try:
+                with transaction.atomic():
+                    task = create_manual_reception_task(
+                        organization_id=scope.organization_id, branch_id=intake_branch_id,
+                        actor_id=scope.actor_id, customer_name=str(data.get("customer_name", "")),
+                        phone=normalized_phone if operator_intake else str(data.get("phone", "")),
+                        summary=str(data.get("summary", "")), source=source, intake_details=cleaned_details,
+                        source_request_id=idempotency_key, source_revision=fingerprint,
+                    )
+            except IntegrityError:
+                if not idempotency_key:
+                    raise
+                with scoped_atomic(scope.organization_id, intake_branch_id):
+                    existing = ReceptionTask.objects.filter(organization_id=scope.organization_id,
+                        branch_id=intake_branch_id, source=source, source_request_id=idempotency_key).first()
+                if existing and existing.source_revision == fingerprint:
+                    return Response(_task_json(existing), status=status.HTTP_200_OK)
+                return api_error(request, code="idempotency_conflict",
+                    message="The intake retry key collided with another submission.", status_code=409)
         return Response(_task_json(task), status=status.HTTP_201_CREATED)
 
 
@@ -541,7 +721,7 @@ class ReceptionTaskMatchesView(APIView):
             if task is None:
                 raise NotFound("Reception intake not found in the active branch.")
             details = task.intake_details or {}
-            matches = {"contacts": [], "horses": [], "leads": [], "other_intakes": []}
+            matches = {"contacts": [], "horses": [], "leads": [], "appointments": [], "other_intakes": []}
             query = Contact.objects.filter(organization_id=scope.organization_id, branch_id=scope.branch_id)
             if "contact.read" in scope.permissions:
                 contact_filter = Q()
@@ -550,9 +730,16 @@ class ReceptionTaskMatchesView(APIView):
                 if task.customer_name.strip():
                     contact_filter |= Q(display_name__iexact=task.customer_name.strip())
                 if contact_filter:
+                    contact_rows = list(query.filter(contact_filter).order_by("display_name", "id")[:10])
+                    exact_ids = {row.id for row in contact_rows}
                     matches["contacts"] = [{"id": str(row.id), "name": row.display_name,
                         "phone": row.normalized_phone, "match_reason": "exact_name_or_phone"}
-                        for row in query.filter(contact_filter).order_by("display_name", "id")[:10]]
+                        for row in contact_rows]
+                    if len(task.customer_name.strip()) >= 3 and len(matches["contacts"]) < 10:
+                        matches["contacts"].extend({"id": str(row.id), "name": row.display_name,
+                            "phone": row.normalized_phone, "match_reason": "possible_name_match"}
+                            for row in query.filter(display_name__icontains=task.customer_name.strip())
+                                .exclude(id__in=exact_ids).order_by("display_name", "id")[:10-len(matches["contacts"])])
             horse_ref = str(details.get("horse_reference", "")).strip()
             if horse_ref and "registry.read" in scope.permissions:
                 horses = Horse.objects.filter(organization_id=scope.organization_id, branch_id=scope.branch_id,
@@ -565,16 +752,39 @@ class ReceptionTaskMatchesView(APIView):
                         branch_id=scope.branch_id, value__iexact=horse_ref).values_list("horse_id", flat=True)[:10]
                     result = [{"id": str(row.id), "name": row.name, "tamga": row.tamga,
                                "match_reason": "exact_identifier"} for row in horses.filter(id__in=ids)]
+                if not result and len(horse_ref) >= 3:
+                    result = [{"id": str(row.id), "name": row.name, "tamga": row.tamga,
+                        "match_reason": "possible_name_match"} for row in horses.filter(name__icontains=horse_ref).order_by("name", "id")[:10]]
                 matches["horses"] = result
             if "lead.read" in scope.permissions:
                 lead_filter = Q()
                 if task.phone.strip(): lead_filter |= Q(phone=task.phone.strip())
                 if task.customer_name.strip(): lead_filter |= Q(contact_name__iexact=task.customer_name.strip())
                 if lead_filter:
+                    lead_rows = list(Lead.objects.filter(organization_id=scope.organization_id,
+                        branch_id=scope.branch_id).filter(lead_filter).order_by("-updated_at")[:10])
+                    exact_ids = {row.id for row in lead_rows}
                     matches["leads"] = [{"id": str(row.id), "name": row.contact_name,
                         "phone": row.phone, "status": row.status, "match_reason": "exact_name_or_phone"}
-                        for row in Lead.objects.filter(organization_id=scope.organization_id,
-                            branch_id=scope.branch_id).filter(lead_filter).order_by("-updated_at")[:10]]
+                        for row in lead_rows]
+                    if len(task.customer_name.strip()) >= 3 and len(matches["leads"]) < 10:
+                        matches["leads"].extend({"id": str(row.id), "name": row.contact_name,
+                            "phone": row.phone, "status": row.status, "match_reason": "possible_name_match"}
+                            for row in Lead.objects.filter(organization_id=scope.organization_id,
+                                branch_id=scope.branch_id, contact_name__icontains=task.customer_name.strip())
+                                .exclude(id__in=exact_ids).order_by("-updated_at")[:10-len(matches["leads"])])
+            if "appointment.read" in scope.permissions:
+                appointment_filter = Q()
+                if task.phone.strip(): appointment_filter |= Q(lead__phone=task.phone.strip())
+                if task.customer_name.strip(): appointment_filter |= Q(lead__contact_name__iexact=task.customer_name.strip())
+                if horse_ref: appointment_filter |= Q(horse__name__iexact=horse_ref)
+                if appointment_filter:
+                    matches["appointments"] = [{"id": str(row.id), "name": row.horse.name,
+                        "horse_id": str(row.horse_id), "status": row.status,
+                        "starts_at": row.starts_at.isoformat(), "lead_id": str(row.lead_id) if row.lead_id else None,
+                        "match_reason": "same_phone_contact_or_horse"}
+                        for row in Appointment.objects.filter(organization_id=scope.organization_id,
+                            branch_id=scope.branch_id).filter(appointment_filter).select_related("horse").order_by("-starts_at")[:10]]
             same_phone = ReceptionTask.objects.filter(organization_id=scope.organization_id,
                 branch_id=scope.branch_id, phone=task.phone).exclude(pk=task.id) if task.phone.strip() else ReceptionTask.objects.none()
             matches["other_intakes"] = [{"id": str(row.id), "name": row.customer_name,

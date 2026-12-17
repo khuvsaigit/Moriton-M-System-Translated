@@ -9,8 +9,8 @@ export function localApiBase(value) {
 
 const sections = [
   ['branch', 'Current branch', ['branch.read'], '🏢'],
-  ['leads', 'Lead management', ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'call24.intake.create'], '📞'],
-  ['appointments', 'Appointments and roster', ['appointment.read', 'roster.read'], '🗓️'],
+  ['leads', 'Lead management', ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'intake.operator.create', 'call24.intake.create'], '📞'],
+  ['appointments', 'Appointments and roster', ['appointment.read', 'appointment.request', 'roster.read', 'roster.manage'], '🗓️'],
   ['audit', 'Audit history', ['audit.read'], '📋'],
 ];
 export function visibleSections(permissions) {
@@ -99,7 +99,7 @@ function initialize() {
   $('p1-connect-card').append($('p1-status'));
   $('p1-mobile-nav').hidden = true;
   for (const id of ['p1-nav-heading', 'p1-nav-list', 'p1-drawer-heading', 'p1-drawer-list']) $(id).hidden = true;
-  let client, session, profile = null, cursor = null, screeningForms = [], screeningVisits = [];
+  let client, session, profile = null, cursor = null, branchTimezone = 'Asia/Ulaanbaatar', screeningForms = [], screeningVisits = [];
   let clinicalVisits = [], currentClinicalNote = null;
   const can = (permission) => session?.permissions.includes(permission);
   const element = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = String(text); return node; };
@@ -183,7 +183,31 @@ function initialize() {
   }
   bindMongolianPhone($('call-intake-form').elements.phone);
   bindMongolianPhone($('lead-form').elements.phone);
-  function iso(value) { const date = new Date(value); if (!value || !Number.isFinite(date.getTime())) throw new Error('Enter a valid date and time.'); return date.toISOString(); }
+  function iso(value) {
+    if (!value) throw new Error('Enter a valid date and time.');
+    if (/(?:Z|[+-]\d\d:\d\d)$/.test(value)) {
+      const explicit = new Date(value);
+      if (!Number.isFinite(explicit.getTime())) throw new Error('Enter a valid date and time.');
+      return explicit.toISOString();
+    }
+    const match = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)$/.exec(value);
+    if (!match) throw new Error('Enter a valid date and time.');
+    const desired = match.slice(1).map(Number);
+    const targetUtc = Date.UTC(desired[0], desired[1] - 1, desired[2], desired[3], desired[4]);
+    let guess = targetUtc;
+    for (let i = 0; i < 4; i += 1) {
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: branchTimezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(guess));
+      const wall = Object.fromEntries(parts.map((part) => [part.type, Number(part.value)]));
+      const represented = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute);
+      guess += targetUtc - represented;
+    }
+    const check = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: branchTimezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(guess)).map((part) => [part.type, Number(part.value)]));
+    if (check.year !== desired[0] || check.month !== desired[1] || check.day !== desired[2] || check.hour !== desired[3] || check.minute !== desired[4])
+      throw new Error('This local time is not valid in the branch timezone.');
+    const date = new Date(guess);
+    if (!Number.isFinite(date.getTime())) throw new Error('Enter a valid date and time.');
+    return date.toISOString();
+  }
   function table(target, headers, rows) {
     const grid = element('table'), head = element('tr'); headers.forEach((label) => head.append(element('th', label)));
     const thead = element('thead'); thead.append(head); grid.append(thead);
@@ -205,11 +229,11 @@ function initialize() {
   function configureMenus() {
     for (const id of ['p1-nav-heading', 'p1-nav-list', 'p1-drawer-heading', 'p1-drawer-list', 'p1-mobile-nav']) $(id).hidden = true;
     $('branch').hidden = !can('branch.read') && !can('branch.manage');
-    const canLeads = can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('call24.intake.create');
+  const canLeads = can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('intake.operator.create') || can('call24.intake.create');
     $('leads').hidden = !canLeads;
-    $('appointments').hidden = !can('appointment.read') && !can('appointment.request') && !can('roster.read');
+    $('appointments').hidden = !can('appointment.read') && !can('appointment.request') && !can('roster.read') && !can('roster.manage');
     $('lead-management-area').hidden = !canLeads;
-    $('call-intake-card').hidden = !can('call24.intake.create');
+    $('call-intake-card').hidden = !(can('intake.operator.create') || can('call24.intake.create'));
     $('lead-create-choice-field').hidden = !can('lead.create');
     $('reception-intake-record-area').hidden = !can('reception.read');
     $('audit').hidden = !can('audit.read');
@@ -226,8 +250,8 @@ function initialize() {
     const pageRules = {
       register: ['registry.create', 'registry.read'],
       waiting: ['visit.read'],
-      planned: ['appointment.read', 'appointment.request', 'roster.read'],
-      leads: ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'call24.intake.create'],
+      planned: ['appointment.read', 'appointment.request', 'roster.read', 'roster.manage'],
+      leads: ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'intake.operator.create', 'call24.intake.create'],
       history: ['audit.read'],
       pharmacy: ['pharmacy.read', 'pharmacy.prescribe'],
     };
@@ -242,8 +266,8 @@ function initialize() {
       const uatPageRules = {
         dashboard: ['branch.read'], register: ['registry.create', 'registry.read'],
         waiting: ['visit.read'], exam: ['screening.read', 'screening.review.read', 'clinical_note.draft.write'],
-        planned: ['appointment.read', 'appointment.request', 'roster.read'],
-        pharmacy: ['pharmacy.read', 'pharmacy.prescribe'], leads: ['lead.read', 'lead.create', 'lead.update', 'lead.activity.create', 'reception.read', 'reception.create', 'call24.intake.create'],
+        planned: ['appointment.read', 'appointment.request', 'roster.read', 'roster.manage'],
+        pharmacy: ['pharmacy.read', 'pharmacy.prescribe'], leads: ['lead.read', 'lead.create', 'lead.update', 'lead.activity.create', 'reception.read', 'reception.create', 'intake.operator.create', 'call24.intake.create'],
         history: ['audit.read'],
       };
       for (const [page, permissions] of Object.entries(uatPageRules)) {
@@ -271,7 +295,7 @@ function initialize() {
     $('lead-activity-form').hidden = !can('lead.activity.create') || !can('lead.read');
     $('lead-intake-link-form').hidden = !can('lead.update') || !can('lead.read') || !can('reception.read');
     const leadStepAccess = {
-      intake: can('call24.intake.create') || can('reception.read'),
+      intake: can('intake.operator.create') || can('call24.intake.create') || can('reception.read'),
       create: can('lead.create'),
       contact: can('lead.activity.create') && can('lead.read'),
       queue: can('lead.read'),
@@ -298,12 +322,14 @@ function initialize() {
     const result = await client.request('/api/v1/branches/current'); profile = result.profile;
     $('branch-record').textContent = profile ? `${profile.display_name} (${profile.code}) · version ${profile.version}` : `Branch ${result.branch_id}: profile not yet recorded.`;
     $('branch-status').textContent = profile ? 'Branch profile is saved.' : 'Save this current-branch profile with branch.manage to make it available in the required intake branch list. This does not create a new operational branch.';
-    if (profile) { $('branch-form').elements.display_name.value = profile.display_name; $('branch-form').elements.code.value = profile.code; }
+    branchTimezone = profile?.timezone_name || 'Asia/Ulaanbaatar';
+    if (profile) { $('branch-form').elements.display_name.value = profile.display_name; $('branch-form').elements.code.value = profile.code; $('branch-form').elements.timezone_name.value = branchTimezone; }
   }
   function windowQuery() { return new URLSearchParams({ starts_at: iso($('window-start').value), ends_at: iso($('window-end').value) }); }
   async function loadSchedule() {
     const query = windowQuery();
     let horseNames = new Map();
+    let rosterPeople = [], rosterResources = [];
     if (can('registry.read')) {
       const horses = await client.request('/api/v1/horses?limit=100');
       horseNames = new Map(horses.items.map((row) => [row.id, row.name]));
@@ -311,7 +337,10 @@ function initialize() {
     }
     if (can('roster.read')) {
       const roster = await client.request('/api/v1/roster?' + query);
-      options($('appointment-resource'), roster.resources.filter((row) => row.active), (row) => row.name);
+      rosterPeople = roster.practitioners.filter((row) => row.active); rosterResources = roster.resources.filter((row) => row.active);
+      options($('appointment-resource'), roster.resources.filter((row) => row.active), (row) => `${row.name} · ${row.resource_type}`);
+      options($('appointment-practitioner'), roster.practitioners.filter((row) => row.active), (row) => row.display_name);
+      $('appointment-practitioner').add(new Option('Assign later', ''), 0);
       options($('roster-qual-practitioner'), roster.practitioners.filter((row) => row.active), (row) => row.display_name);
       options($('roster-shift-practitioner'), roster.practitioners.filter((row) => row.active), (row) => row.display_name);
       const names = new Map(roster.practitioners.map((row) => [row.id, row.display_name]));
@@ -319,21 +348,111 @@ function initialize() {
         roster.qualifications.filter((q) => q.practitioner_id === row.id).map((q) => `${q.code} (${q.valid_from} – ${q.valid_until || 'open'})`).join('; '),
         roster.shifts.filter((s) => s.practitioner_id === row.id).map((s) => `${s.status}: ${s.starts_at} – ${s.ends_at}`).join('; ')]));
     }
+    if (can('appointment.read') || can('roster.manage')) {
+      const config = await client.request('/api/v1/appointment-configuration');
+      branchTimezone = config.timezone || 'Asia/Ulaanbaatar';
+      $('branch-form').elements.timezone_name.value = branchTimezone;
+      options($('appointment-service'), config.services.filter((row) => row.active), (row) => `${row.display_name} · ${row.duration_minutes + row.preparation_minutes + row.recovery_minutes} min`);
+      const configRows = [];
+      config.services.forEach((row) => {
+        const actions = element('div'); actions.className = 'actions';
+        if (can('roster.manage')) {
+          actions.append(button('Edit', async () => {
+            const display_name = window.prompt('Service name', row.display_name); if (display_name === null) return;
+            const duration_minutes = window.prompt('Duration (minutes)', row.duration_minutes); if (duration_minutes === null) return;
+            const preparation_minutes = window.prompt('Preparation buffer (minutes)', row.preparation_minutes); if (preparation_minutes === null) return;
+            const recovery_minutes = window.prompt('Recovery buffer (minutes)', row.recovery_minutes); if (recovery_minutes === null) return;
+            const qualification_codes = window.prompt('Required qualification codes, comma separated', row.qualification_codes.join(',')); if (qualification_codes === null) return;
+            const required_resource_type = window.prompt('Required resource type (blank for none)', row.required_resource_type); if (required_resource_type === null) return;
+            await client.request(`/api/v1/appointment-configuration/service/${row.id}`, { method: 'PATCH', body: {
+              expected_version: row.version, display_name, duration_minutes: Number(duration_minutes),
+              preparation_minutes: Number(preparation_minutes), recovery_minutes: Number(recovery_minutes),
+              qualification_codes: qualification_codes.split(',').map((item) => item.trim()).filter(Boolean),
+              required_resource_type,
+            } }); await loadSchedule(); message('Service rules updated and audited.');
+          }));
+          actions.append(button(row.active ? 'Deactivate' : 'Activate', async () => {
+            await client.request(`/api/v1/appointment-configuration/service/${row.id}`, { method: 'PATCH', body: { active: !row.active, expected_version: row.version } });
+            await loadSchedule(); message('Service availability updated.');
+          }));
+        }
+        configRows.push(['Service', `${row.code} · ${row.display_name} · ${row.duration_minutes}+${row.preparation_minutes}+${row.recovery_minutes} min · qualifications: ${row.qualification_codes.join(', ') || 'none'} · resource: ${row.required_resource_type || 'none'} · approval: ${row.assignment_approval_required ? 'required' : 'not required'}`, row.active ? 'Active' : 'Inactive', actions]);
+      });
+      config.working_hours.forEach((row) => {
+        const actions = element('div'); actions.className = 'actions';
+        if (can('roster.manage')) actions.append(button('Set effective end', async () => {
+          const effective_until = window.prompt('Last date this rule applies (YYYY-MM-DD)', row.effective_until || '');
+          if (effective_until === null) return;
+          await client.request(`/api/v1/appointment-configuration/working-hours/${row.id}`, { method: 'PATCH', body: { effective_until, expected_version: row.version } });
+          await loadSchedule(); message('Working-hours effective date updated and audited.');
+        }));
+        configRows.push(['Hours', `${['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][row.weekday]} · ${row.closed ? 'Closed' : `${row.opens_at}–${row.closes_at}`} · ${row.effective_from || 'always'} to ${row.effective_until || 'open-ended'}`, `${row.version}`, actions]);
+      });
+      configRows.push(['Timezone', config.timezone, config.timezone_is_default ? 'Default; verify branch' : 'Configured', 'Set in branch profile']);
+      table('appointment-config-records', ['Rule', 'Configuration', 'State', 'Actions'], configRows);
+    }
     if (can('appointment.read')) {
       const result = await client.request('/api/v1/appointments?' + query);
-      table('appointment-records', ['Horse', 'Window', 'Status/version', 'Actions'], result.items.map((row) => {
+      if (result.workload?.length) $('schedule-status').textContent = `Workload in selected window: ${result.workload.map((row) => `${row.practitioner_id.slice(0, 8)} ${row.appointments} appointments / ${row.scheduled_minutes} min${row.remaining_shift_minutes === null ? '' : ` / ${row.remaining_shift_minutes} shift min left`}${row.over_capacity ? ' OVER CAPACITY' : ''}`).join(' · ')}`;
+      table('appointment-records', ['Horse', 'Service / setting', 'Window', 'Status/version', 'Sync', 'Actions'], result.items.map((row) => {
         const actions = element('div'); actions.className = 'actions';
         const mutate = (action) => async () => {
           const body = { action, expected_version: row.version };
           if (['cancel', 'reschedule'].includes(action)) { body.reason = $('change-reason').value.trim(); if (!body.reason) throw new Error('Enter a reason for this change.'); }
           if (action === 'reschedule') { body.starts_at = iso($('new-start').value); body.ends_at = iso($('new-end').value); }
+          if (action === 'complete') {
+            body.disposition = window.prompt('Outcome: NO_FOLLOW_UP, CONTACT_REQUIRED, APPOINTMENT_REQUIRED, INPATIENT, or REFERRED')?.trim() || '';
+            if (!body.disposition) throw new Error('Choose an outcome before completing the appointment.');
+            body.notes = window.prompt('Completion notes (optional)') || '';
+            if (['CONTACT_REQUIRED', 'APPOINTMENT_REQUIRED'].includes(body.disposition)) {
+              body.follow_up_due_at = window.prompt('Follow-up due date/time with UTC offset (for example 2026-12-18T10:00:00+08:00)')?.trim() || '';
+              if (!body.follow_up_due_at) throw new Error('A follow-up due date is required for this outcome.');
+            }
+          }
+          if (action === 'no_show') body.notes = window.prompt('No-show notes (optional)') || '';
           await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body });
           await loadSchedule(); message(`Appointment ${action} saved with audit history.`);
         };
         if (row.status === 'REQUESTED' && can('appointment.confirm')) actions.append(button('Confirm', mutate('confirm')));
-        if (row.status === 'CONFIRMED' && can('appointment.arrive')) actions.append(button('Record arrival', mutate('arrive')));
+        if (row.status === 'CONFIRMED' && can('appointment.arrive')) {
+          if (can('visit.create') && can('visit.arrive')) actions.append(button('Check in & create visit', mutate('check_in')));
+          else actions.append(button('Record arrival only', mutate('arrive')));
+        }
+        if (row.status === 'ARRIVED' && can('appointment.start')) actions.append(button('Start visit', mutate('start')));
+        if (['ARRIVED', 'IN_PROGRESS'].includes(row.status) && can('appointment.complete')) actions.append(button('Complete visit', mutate('complete')));
+        if (row.status === 'CONFIRMED' && can('appointment.no_show')) actions.append(button('Record no-show', mutate('no_show')));
+        if (row.assignment_pending && can('appointment.assignment_approve')) {
+          actions.append(button('Approve assignment', async () => {
+            const reason = window.prompt('Approval reason')?.trim() || ''; if (!reason) throw new Error('A reason is required.');
+            await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'approve', reason, expected_version: row.version } });
+            await loadSchedule(); message('Veterinarian assignment approved and audited.');
+          }));
+          actions.append(button('Reject assignment', async () => {
+            const reason = window.prompt('Rejection reason')?.trim() || ''; if (!reason) throw new Error('A reason is required.');
+            await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'reject', reason, expected_version: row.version } });
+            await loadSchedule(); message('Assignment rejected and returned to the unassigned queue.');
+          }));
+        }
+        if (['REQUESTED', 'CONFIRMED'].includes(row.status) && can('appointment.assign')) {
+          const staff = element('select'); staff.className = 'inp'; staff.add(new Option('Select veterinarian', ''));
+          rosterPeople.forEach((person) => staff.add(new Option(person.display_name, person.id)));
+          if (row.practitioner_id) staff.value = row.practitioner_id;
+          const resource = element('select'); resource.className = 'inp'; resource.add(new Option('No room/equipment', ''));
+          rosterResources.forEach((item) => resource.add(new Option(`${item.name} · ${item.resource_type}`, item.id)));
+          if (row.resource_id) resource.value = row.resource_id;
+          actions.append(staff, resource, button('Assign / reassign', async () => {
+            const reason = window.prompt('Reason for assignment or reassignment')?.trim() || ''; if (!reason) throw new Error('A reason is required.');
+            await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: {
+              action: 'assign', practitioner_id: staff.value || null, resource_id: resource.value || null,
+              expected_version: row.version, reason,
+            } });
+            await loadSchedule(); message('Assignment saved; the service may require Head Doctor approval.');
+          }));
+        }
         if (['REQUESTED', 'CONFIRMED'].includes(row.status)) for (const [action, label] of [['reschedule', 'Reschedule'], ['cancel', 'Cancel']]) if (can('appointment.' + action)) actions.append(button(label, mutate(action)));
-        return [horseNames.get(row.horse_id) || row.horse_id, `${row.starts_at} – ${row.ends_at}`, `${row.status} / ${row.version}`, actions];
+        return [horseNames.get(row.horse_id) || row.horse_id,
+          [row.service_code || 'Service not specified', row.care_setting, row.arrival_type, row.urgency].join(' · '),
+          `${row.starts_at} – ${row.ends_at}`, `${row.status} / ${row.version}`, row.sync_state, actions];
       }));
     }
     if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.activity.create')) await loadLeadManagement();
@@ -438,9 +557,16 @@ function initialize() {
     $('reception-match-review').prepend(element('p', 'Possible matches only. Confirm identity with the caller and staff records; this view never links, merges, or changes records.'));
   }
   async function loadLeadManagement() {
-    if (!can('lead.read') && !can('lead.create') && !can('lead.update') && !can('lead.assign') && !can('lead.activity.create') && !can('reception.read') && !can('reception.create') && !can('call24.intake.create')) return;
+    if (!can('lead.read') && !can('lead.create') && !can('lead.update') && !can('lead.assign') && !can('lead.activity.create') && !can('reception.read') && !can('reception.create') && !can('intake.operator.create') && !can('call24.intake.create')) return;
     if (can('reception.read')) {
-      const tasks = await client.request('/api/v1/reception/tasks');
+      const intakeQuery = new URLSearchParams();
+      if ($('intake-search').value.trim()) intakeQuery.set('q', $('intake-search').value.trim());
+      if ($('intake-status-filter').value) intakeQuery.set('status', $('intake-status-filter').value);
+      if ($('intake-assignee-filter').value.trim()) intakeQuery.set('assigned_to', $('intake-assignee-filter').value.trim());
+      if ($('intake-after-filter').value.trim()) intakeQuery.set('submitted_after', $('intake-after-filter').value.trim());
+      if ($('intake-before-filter').value.trim()) intakeQuery.set('submitted_before', $('intake-before-filter').value.trim());
+      if ($('intake-overdue-filter').value) intakeQuery.set('overdue', $('intake-overdue-filter').value);
+      const tasks = await client.request('/api/v1/reception/tasks' + (intakeQuery.size ? `?${intakeQuery}` : ''));
       receptionRows = tasks.items || [];
       intakeRows = receptionRows.filter((row) => !row.lead_id);
       table('reception-intake-records', ['Intake ID', 'Source / submitted', 'Caller', 'Request details', 'Reception status', 'Lead', 'Actions'], receptionRows.map((row) => {
@@ -737,7 +863,7 @@ function initialize() {
   window.p1PageChanged = (page) => {
     if (!session) return;
     if (page === 'dashboard' && can('branch.read')) run(loadBranch);
-    if (page === 'planned' && (can('appointment.read') || can('appointment.request') || can('roster.read'))) run(loadSchedule);
+    if (page === 'planned' && (can('appointment.read') || can('appointment.request') || can('roster.read') || can('roster.manage'))) run(loadSchedule);
     if (page === 'leads') { showLeadStep(activeLeadStep); run(loadLeadManagement); }
     if (page === 'history' && can('audit.read')) run(() => loadAudit());
     if (page === 'pharmacy') run(loadP1Pharmacy);
@@ -787,8 +913,8 @@ function initialize() {
     $('p1-api-state').textContent = 'Connected · server permissions';
     $('p1-logout').disabled = false; $('p1-connect').disabled = true; configureMenus();
     await loadBranch(); window.p1OriginalRegistrationReady?.();
-    if (can('appointment.read') || can('appointment.request') || can('roster.read')) await loadSchedule();
-    if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('call24.intake.create')) await loadLeadManagement();
+    if (can('appointment.read') || can('appointment.request') || can('roster.read') || can('roster.manage')) await loadSchedule();
+    if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('intake.operator.create') || can('call24.intake.create')) await loadLeadManagement();
     if (can('visit.read')) await loadVisits();
     if (can('clinical_note.draft.write') && can('visit.read')) await loadClinicalDrafts();
     if (document.querySelector('.page.active')?.id === 'page-pharmacy') await loadP1Pharmacy();
@@ -860,11 +986,47 @@ function initialize() {
     const result = await client.request('/api/v1/branches/current', { method: profile ? 'PATCH' : 'POST',
       body: { ...body, ...(profile ? { expected_version: profile.version } : {}) } });
     profile = result; await loadBranch(); $('branch-status').textContent = 'Current-branch profile saved. The intake branch list can now use this name.';
-    if (can('lead.create') || can('reception.read') || can('call24.intake.create')) await loadLeadManagement();
+    if (can('lead.create') || can('reception.read') || can('intake.operator.create') || can('call24.intake.create')) await loadLeadManagement();
   });
   form('window-form', loadSchedule);
   form('resource-form', async (body) => { await client.request('/api/v1/dev/scheduling-resources', { method: 'POST', body: { ...body, resource_type: 'room' } }); await loadSchedule(); message('Synthetic local room created.'); });
-  form('appointment-form', async (body) => { body.starts_at = iso(body.starts_at); body.ends_at = iso(body.ends_at); if (!body.lead_id) delete body.lead_id; await client.request('/api/v1/appointments', { method: 'POST', body }); await loadSchedule(); message('Appointment requested; it remains unconfirmed and creates no visit or clinical clearance.'); });
+  form('appointment-form', async (body) => {
+    body.starts_at = iso(body.starts_at); body.ends_at = iso(body.ends_at);
+    for (const key of ['lead_id','practitioner_id','resource_id']) if (!body[key]) delete body[key];
+    const fingerprint = JSON.stringify(body); let pending = null;
+    try { pending = JSON.parse(sessionStorage.getItem('moriton.pending.appointment') || 'null'); } catch {}
+    if (!pending || pending.fingerprint !== fingerprint) {
+      pending = { fingerprint, key: crypto.randomUUID() };
+      try { sessionStorage.setItem('moriton.pending.appointment', JSON.stringify(pending)); } catch {}
+    }
+    body.idempotency_key = pending.key;
+    await client.request('/api/v1/appointments', { method: 'POST', body });
+    try { sessionStorage.removeItem('moriton.pending.appointment'); } catch {}
+    await loadSchedule(); message('Appointment request saved once; server-side rules run again before confirmation.');
+  });
+  $('appointment-find-slots').addEventListener('click', () => run(async () => {
+    const service = $('appointment-service').value;
+    if (!service) throw new Error('Choose a configured service first.');
+    const dateValue = $('appointment-form').elements.starts_at.value;
+    const startDate = dateValue ? dateValue.slice(0, 10) : new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const query = new URLSearchParams({ service_code: service, start_date: startDate, days: '7', step_minutes: '15' });
+    const horse = $('appointment-form').elements.horse_id.value; if (horse) query.set('horse_id', horse);
+    $('appointment-slot-status').textContent = 'Checking branch hours, shift, qualification, resource and conflict rules…';
+    const result = await client.request('/api/v1/appointment-availability?' + query);
+    table('appointment-slot-records', ['Slot (Mongolia time)', 'Eligible veterinarians', 'Available resources', 'Action'], result.items.map((slot) => {
+      const use = button('Use this slot', () => {
+        $('appointment-form').elements.starts_at.value = slot.starts_at.slice(0, 16);
+        $('appointment-form').elements.ends_at.value = slot.ends_at.slice(0, 16);
+        $('appointment-practitioner').value = slot.practitioners[0]?.id || '';
+        if (slot.resources.length && $('appointment-resource').value === '') $('appointment-resource').value = slot.resources[0].id;
+        $('appointment-slot-status').textContent = `Selected ${slot.starts_at} to ${slot.ends_at}. The booking is still requested until confirmed.`;
+      });
+      return [`${slot.starts_at} – ${slot.ends_at}`, slot.practitioners.map((row) => `${row.display_name} (${row.appointments_that_day} bookings)`).join(', '), slot.resources.map((row) => `${row.name} · ${row.resource_type}`).join(', ') || 'No resource required', use];
+    }));
+    $('appointment-slot-status').textContent = result.items.length
+      ? `${result.items.length} valid slots found. Times are ${result.timezone}; ${result.duration_minutes}-minute bookings including configured buffers.`
+      : (result.message || 'No valid slots found in this date range.');
+  }));
   $('call-intake-form').addEventListener('submit', (event) => {
     event.preventDefault();
     run(async () => {
@@ -885,7 +1047,17 @@ function initialize() {
       if (body[key]) intakeDetails[key] = body[key];
       delete body[key];
     }
-    const intake = await client.request('/api/v1/reception/tasks', { method: 'POST', body: { ...body, source: 'call24_operator', intake_details: intakeDetails } });
+    const fingerprint = JSON.stringify({ body, intakeDetails });
+    let pendingRetry = null;
+    try { pendingRetry = JSON.parse(sessionStorage.getItem('moriton.pending.operator-intake') || 'null'); } catch {}
+    if (!pendingRetry || pendingRetry.fingerprint !== fingerprint) {
+      pendingRetry = { fingerprint, key: crypto.randomUUID() };
+      try { sessionStorage.setItem('moriton.pending.operator-intake', JSON.stringify(pendingRetry)); } catch {}
+    }
+    const intake = await client.request('/api/v1/reception/tasks', { method: 'POST', body: {
+      ...body, source: 'manual_operator', intake_details: intakeDetails, idempotency_key: pendingRetry.key,
+    } });
+    try { sessionStorage.removeItem('moriton.pending.operator-intake'); } catch {}
     $('call-intake-form').reset(); $('call-intake-validation').hidden = true;
     await loadLeadManagement();
     if (createLead === 'now' && can('lead.create')) {
@@ -919,6 +1091,10 @@ function initialize() {
   $('lead-search').addEventListener('input', () => { if (can('lead.read')) run(loadLeadManagement); });
   $('lead-status-filter').addEventListener('change', () => { if (can('lead.read')) run(loadLeadManagement); });
   $('lead-overdue-filter').addEventListener('change', () => { if (can('lead.read')) run(loadLeadManagement); });
+  for (const id of ['intake-search', 'intake-assignee-filter', 'intake-after-filter', 'intake-before-filter'])
+    $(id).addEventListener('change', () => { if (can('reception.read')) run(loadLeadManagement); });
+  for (const id of ['intake-status-filter', 'intake-overdue-filter'])
+    $(id).addEventListener('change', () => { if (can('reception.read')) run(loadLeadManagement); });
   $('reception-intake-refresh').addEventListener('click', () => run(loadLeadManagement));
   $('lead-queue-refresh').addEventListener('click', () => run(loadLeadManagement));
   $('lead-timeline-load').addEventListener('click', () => run(async () => {
@@ -932,13 +1108,30 @@ function initialize() {
     body.kind = 'qualification'; body.valid_from = iso(body.valid_from);
     if (body.valid_until) body.valid_until = iso(body.valid_until); else delete body.valid_until;
     await client.request(`/api/v1/roster/practitioners/${practitioner}/entries`, { method: 'POST', body });
-    await loadSchedule(); message('Qualification recorded. Eligibility rules are not yet enforced.');
+    await loadSchedule(); message('Qualification recorded. Configured service rules use it when calculating eligible slots.');
   });
   form('roster-shift-form', async (body) => {
     const practitioner = body.practitioner_id; delete body.practitioner_id;
     body.kind = 'shift'; body.starts_at = iso(body.starts_at); body.ends_at = iso(body.ends_at);
     await client.request(`/api/v1/roster/practitioners/${practitioner}/entries`, { method: 'POST', body });
     await loadSchedule(); message('Duty shift recorded.');
+  });
+  form('schedule-resource-form', async (body) => {
+    await client.request('/api/v1/roster/resources', { method: 'POST', body });
+    $('schedule-resource-form').reset(); await loadSchedule(); message('Scheduling resource added and audited.');
+  });
+  form('appointment-service-form', async (body) => {
+    body.kind = 'service'; body.duration_minutes = Number(body.duration_minutes);
+    body.preparation_minutes = Number(body.preparation_minutes || 0); body.recovery_minutes = Number(body.recovery_minutes || 0);
+    body.qualification_codes = body.qualification_codes.split(',').map((item) => item.trim()).filter(Boolean);
+    body.assignment_approval_required = Boolean(body.assignment_approval_required);
+    await client.request('/api/v1/appointment-configuration', { method: 'POST', body });
+    $('appointment-service-form').reset(); await loadSchedule(); message('Service booking rules added to this branch.');
+  });
+  form('branch-hours-form', async (body) => {
+    body.kind = 'working_hours'; body.weekday = Number(body.weekday); body.closed = Boolean(body.closed);
+    await client.request('/api/v1/appointment-configuration', { method: 'POST', body });
+    $('branch-hours-form').reset(); await loadSchedule(); message('Branch working hours added and audited.');
   });
   form('audit-form', () => loadAudit()); $('audit-next').addEventListener('click', () => run(() => loadAudit(true)));
   $('p1-prescription-form').addEventListener('submit', (event) => {
@@ -997,7 +1190,11 @@ function initialize() {
     });
   });
   $('api-refresh-visits').addEventListener('click', () => run(loadVisits));
-  const localValue = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const localValue = (date) => {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: branchTimezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;
+  };
   const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0);
   $('window-start').value = localValue(new Date(tomorrow.getTime() - 3600000)); $('window-end').value = localValue(new Date(tomorrow.getTime() + 86400000));
   for (const input of $('appointment-form').querySelectorAll('input[type="datetime-local"]')) input.value = localValue(new Date(tomorrow.getTime() + (input.name === 'ends_at' ? 3600000 : 0)));

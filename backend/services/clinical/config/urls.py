@@ -24,9 +24,9 @@ from registry.api import (
 from registry.dev_auth import LocalCsrfView, LocalDemoScheduleResourceView, LocalMockSessionView
 from registry.internal_events import LocalCall24EventView
 from registry.release_api import (
-    AuditListView, BranchChoiceListView, ContactListView, CurrentBranchView, CurrentSessionView, LeadAssigneeListView, RegistrationIntakeCreateView,
+    AppointmentAvailabilityView, AppointmentConfigurationItemView, AppointmentConfigurationView, AuditListView, BranchChoiceListView, ContactListView, CurrentBranchView, CurrentSessionView, LeadAssigneeListView, RegistrationIntakeCreateView,
     HorsePartiesView, LeadActivityListCreateView, LeadIntakeLinkView, LeadListCreateView,
-    LeadUpdateView, RosterEntryCreateView, RosterPractitionerCreateView, RosterReadView,
+    LeadUpdateView, RosterEntryCreateView, RosterPractitionerCreateView, RosterReadView, RosterResourceCreateView,
 )
 from registry.screening_api import ScreeningAnswerCreateView, ScreeningFormListView, ScreeningReviewQueueView
 
@@ -40,6 +40,7 @@ urlpatterns = [
     path("api/v1/audit-events", AuditListView.as_view()),
     path("api/v1/roster", RosterReadView.as_view()),
     path("api/v1/roster/practitioners", RosterPractitionerCreateView.as_view()),
+    path("api/v1/roster/resources", RosterResourceCreateView.as_view()),
     path("api/v1/roster/practitioners/<uuid:practitioner_id>/entries", RosterEntryCreateView.as_view()),
     path("api/v1/screening/forms", ScreeningFormListView.as_view()),
     path("api/v1/screening/answers", ScreeningAnswerCreateView.as_view()),
@@ -57,6 +58,9 @@ urlpatterns = [
     path("api/v1/leads/<uuid:lead_id>/activities", LeadActivityListCreateView.as_view()),
     path("api/v1/visits", VisitListCreateView.as_view()),
     path("api/v1/appointments", AppointmentRequestView.as_view()),
+    path("api/v1/appointment-configuration", AppointmentConfigurationView.as_view()),
+    path("api/v1/appointment-configuration/<str:kind>/<uuid:row_id>", AppointmentConfigurationItemView.as_view()),
+    path("api/v1/appointment-availability", AppointmentAvailabilityView.as_view()),
     path("api/v1/appointments/<uuid:appointment_id>/actions", AppointmentActionView.as_view()),
     path("api/v1/visits/<uuid:visit_id>/arrival", VisitArrivalView.as_view()),
     path("api/v1/visits/<uuid:visit_id>/assignments", VisitAssignmentView.as_view()),

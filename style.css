@@ -1592,6 +1592,8 @@ tbody tr:hover { background: #fafbfd; }
 .phone-input .inp { min-width:0; border-radius:0 10px 10px 0; }
 .lead-workflow-step .wb-form.fg { align-items:start; }
 .lead-workflow-step .wb-form.fg > .fld { align-self:start; width:100%; }
+.lead-workflow-step .wb-form-actions { align-self:end; display:flex; align-items:flex-end; }
+.lead-workflow-step .wb-form-actions .btn { margin:0; }
 .lead-workflow-step .wb-table-wrap.scroll { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
 .lead-workflow-step .wb-table-wrap.scroll table { table-layout:fixed; width:100%; }
 #lead-records.scroll table { min-width:1580px; }

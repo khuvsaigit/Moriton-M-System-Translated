@@ -121,6 +121,34 @@ def validate_booking_rules(*, organization_id: UUID, branch_id: UUID,
     return service
 
 
+def booking_conflict_warnings(*, organization_id: UUID, branch_id: UUID, horse_id: UUID,
+                              starts_at: datetime, ends_at: datetime,
+                              practitioner_id: UUID | None, resource_id: UUID | None,
+                              exclude_id: UUID | None = None) -> list[dict]:
+    """Return visible conflict warnings; Moriton's answer allows the booking to proceed."""
+    rows = Appointment.objects.filter(
+        organization_id=organization_id, branch_id=branch_id,
+        status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
+                    Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
+        starts_at__lt=ends_at, ends_at__gt=starts_at,
+    )
+    if exclude_id:
+        rows = rows.exclude(pk=exclude_id)
+    warnings = []
+    for row in rows.order_by("starts_at", "id"):
+        conflict_types = []
+        if row.horse_id == horse_id:
+            conflict_types.append("horse")
+        if practitioner_id and row.practitioner_id == practitioner_id:
+            conflict_types.append("practitioner")
+        if resource_id and row.resource_id == resource_id:
+            conflict_types.append("resource")
+        if conflict_types:
+            warnings.append({"appointment_id": str(row.id), "conflict_types": conflict_types,
+                "status": row.status, "starts_at": row.starts_at.isoformat(), "ends_at": row.ends_at.isoformat()})
+    return warnings
+
+
 def assign_appointment(*, appointment_id: UUID, organization_id: UUID, branch_id: UUID,
                        actor_id: UUID, expected_version: int, practitioner_id: UUID | None,
                        resource_id: UUID | None, reason: str) -> Appointment:
@@ -139,16 +167,9 @@ def assign_appointment(*, appointment_id: UUID, organization_id: UUID, branch_id
             ends_at=appointment.ends_at, practitioner_id=practitioner_id, resource_id=resource_id)
         if practitioner_id is None and resource_id is None:
             raise ValueError("assign a practitioner or resource")
-        active = [Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
-                  Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS]
-        others = Appointment.objects.filter(organization_id=organization_id, branch_id=branch_id,
-            status__in=active, starts_at__lt=appointment.ends_at, ends_at__gt=appointment.starts_at).exclude(pk=appointment.id)
-        if others.filter(horse_id=appointment.horse_id).exists():
-            raise ValueError("horse already has an appointment in this time window")
-        if practitioner_id and others.filter(practitioner_id=practitioner_id).exists():
-            raise ValueError("selected practitioner has an overlapping appointment")
-        if resource_id and others.filter(resource_id=resource_id).exists():
-            raise ValueError("selected room or equipment is already reserved")
+        warnings = booking_conflict_warnings(organization_id=organization_id, branch_id=branch_id,
+            horse_id=appointment.horse_id, starts_at=appointment.starts_at, ends_at=appointment.ends_at,
+            practitioner_id=practitioner_id, resource_id=resource_id, exclude_id=appointment.id)
         service = AppointmentService.objects.get(organization_id=organization_id,
             branch_id=branch_id, code=appointment.service_code, active=True)
         previous = {"practitioner_id": str(appointment.practitioner_id) if appointment.practitioner_id else None,
@@ -156,6 +177,7 @@ def assign_appointment(*, appointment_id: UUID, organization_id: UUID, branch_id
                     "status": appointment.status}
         appointment.practitioner_id = practitioner_id
         appointment.resource_id = resource_id
+        appointment.conflict_warnings = warnings
         appointment.assignment_pending = bool(practitioner_id and service.assignment_approval_required)
         appointment.assignment_reason = reason.strip()
         appointment.assignment_approved_by = None if appointment.assignment_pending else (actor_id if practitioner_id else None)
@@ -166,14 +188,15 @@ def assign_appointment(*, appointment_id: UUID, organization_id: UUID, branch_id
         appointment.version += 1
         appointment.save(update_fields=["practitioner_id", "resource_id", "assignment_pending",
             "assignment_reason", "assignment_approved_by", "assignment_approved_at", "status",
-            "confirmed_at", "confirmed_by", "version", "updated_at"])
+            "conflict_warnings", "confirmed_at", "confirmed_by", "version", "updated_at"])
         AuditEvent.objects.create(organization_id=organization_id, branch_id=branch_id,
             actor_id=actor_id, action="appointment.assigned", aggregate_type="appointment",
             aggregate_id=appointment.id, aggregate_version=appointment.version,
             correlation_id=appointment.id, details={"before": previous,
                 "practitioner_id": str(practitioner_id) if practitioner_id else None,
                 "resource_id": str(resource_id) if resource_id else None,
-                "reason": reason.strip(), "approval_required": appointment.assignment_pending})
+                "reason": reason.strip(), "approval_required": appointment.assignment_pending,
+                "conflict_warnings": warnings})
         return appointment
 
 
@@ -248,22 +271,10 @@ def request_appointment(*, organization_id: UUID, branch_id: UUID, actor_id: UUI
             practitioner = Practitioner.objects.select_for_update().get(
                 pk=practitioner_id, organization_id=organization_id, branch_id=branch_id, active=True,
             )
-        conflicts = Appointment.objects.filter(
-            organization_id=organization_id, branch_id=branch_id,
-            status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
-                        Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
-            starts_at__lt=ends_at, ends_at__gt=starts_at,
-        )
-        conflict_scope = Q(pk__in=[])
-        # A horse cannot attend two appointments at once, even when the bookings
-        # use different practitioners or rooms. This is a hard scheduling block.
-        conflict_scope |= Q(horse=horse)
-        if practitioner:
-            conflict_scope |= Q(practitioner=practitioner)
-        if resource:
-            conflict_scope |= Q(resource=resource)
-        if conflicts.filter(conflict_scope).exists():
-            raise ValueError("appointment conflicts with an existing reservation")
+        warnings = booking_conflict_warnings(organization_id=organization_id, branch_id=branch_id,
+            horse_id=horse.id, starts_at=starts_at, ends_at=ends_at,
+            practitioner_id=practitioner.id if practitioner else None,
+            resource_id=resource.id if resource else None)
         appointment = Appointment.objects.create(
             organization_id=organization_id, branch_id=branch_id, created_by=actor_id,
             horse=horse, lead=lead, practitioner=practitioner, resource=resource,
@@ -271,6 +282,7 @@ def request_appointment(*, organization_id: UUID, branch_id: UUID, actor_id: UUI
             starts_at=starts_at, ends_at=ends_at, status=Appointment.Status.REQUESTED,
             care_setting=care_setting, arrival_type=arrival_type, service_code=service_code,
             reason=reason, urgency=urgency, appointment_contact=appointment_contact, notes=notes,
+            conflict_warnings=warnings,
             assignment_pending=bool(practitioner_id and service.assignment_approval_required),
             assignment_approved_by=(None if practitioner_id and service.assignment_approval_required else actor_id if practitioner_id else None),
             assignment_approved_at=(None if practitioner_id and service.assignment_approval_required else timezone.now() if practitioner_id else None),
@@ -293,6 +305,7 @@ def request_appointment(*, organization_id: UUID, branch_id: UUID, actor_id: UUI
                      "practitioner_id": str(practitioner.id) if practitioner else None,
                      "resource_id": str(resource.id) if resource else None,
                      "assignment_approval_required": bool(practitioner_id and service.assignment_approval_required),
+                     "conflict_warnings": warnings,
                      "starts_at": starts_at.isoformat(),
                      "ends_at": ends_at.isoformat()},
         )
@@ -319,9 +332,14 @@ def _transition_appointment(*, appointment_id: UUID, organization_id: UUID, bran
                 service_code=appointment.service_code, starts_at=appointment.starts_at,
                 ends_at=appointment.ends_at, practitioner_id=appointment.practitioner_id,
                 resource_id=appointment.resource_id)
+            appointment.conflict_warnings = booking_conflict_warnings(
+                organization_id=organization_id, branch_id=branch_id, horse_id=appointment.horse_id,
+                starts_at=appointment.starts_at, ends_at=appointment.ends_at,
+                practitioner_id=appointment.practitioner_id, resource_id=appointment.resource_id,
+                exclude_id=appointment.id)
             appointment.confirmed_at = timezone.now()
             appointment.confirmed_by = actor_id
-            fields = ["status", "confirmed_at", "confirmed_by", "version", "updated_at"]
+            fields = ["status", "confirmed_at", "confirmed_by", "conflict_warnings", "version", "updated_at"]
             action = "appointment.confirmed"
         elif target == Appointment.Status.ARRIVED:
             if old_status != Appointment.Status.CONFIRMED:
@@ -382,7 +400,8 @@ def _transition_appointment(*, appointment_id: UUID, organization_id: UUID, bran
             action=action, aggregate_type="appointment", aggregate_id=appointment.id,
             aggregate_version=appointment.version, correlation_id=appointment.id,
             details={"previous_status": old_status, "expected_version": expected_version,
-                     "clinical_clearance_granted": False, "visit_created": False},
+                     "clinical_clearance_granted": False, "visit_created": False,
+                     "conflict_warnings": appointment.conflict_warnings or []},
         )
         return appointment
 
@@ -666,37 +685,21 @@ def reschedule_appointment(*, appointment_id: UUID, organization_id: UUID, branc
                 pk=appointment.practitioner_id, organization_id=organization_id,
                 branch_id=branch_id, active=True,
             )
-        resources = Q(pk__in=[])
-        if appointment.resource_id:
-            resources |= Q(resource_id=appointment.resource_id)
-        if appointment.practitioner_id:
-            resources |= Q(practitioner_id=appointment.practitioner_id)
-        conflicts = Appointment.objects.filter(
-            organization_id=organization_id, branch_id=branch_id,
-            status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
-                        Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
-            starts_at__lt=ends_at, ends_at__gt=starts_at,
-        ).exclude(pk=appointment.id).filter(resources)
-        if conflicts.exists():
-            raise ValueError("appointment conflicts with an existing reservation")
-        horse_conflict = Appointment.objects.filter(
-            organization_id=organization_id, branch_id=branch_id, horse=appointment.horse,
-            status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
-                        Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
-            starts_at__lt=ends_at, ends_at__gt=starts_at,
-        ).exclude(pk=appointment.id).exists()
-        if horse_conflict:
-            raise ValueError("horse already has an appointment in this time window")
+        warnings = booking_conflict_warnings(organization_id=organization_id, branch_id=branch_id,
+            horse_id=appointment.horse_id, starts_at=starts_at, ends_at=ends_at,
+            practitioner_id=appointment.practitioner_id, resource_id=appointment.resource_id,
+            exclude_id=appointment.id)
         if (appointment.starts_at, appointment.ends_at) == (starts_at, ends_at):
             return appointment
         before = {"starts_at": appointment.starts_at.isoformat(),
                   "ends_at": appointment.ends_at.isoformat(), "status": appointment.status}
         appointment.starts_at, appointment.ends_at = starts_at, ends_at
+        appointment.conflict_warnings = warnings
         appointment.status = Appointment.Status.REQUESTED
         appointment.confirmed_at = appointment.confirmed_by = None
         appointment.version += 1
         appointment.save(update_fields=["starts_at", "ends_at", "status", "confirmed_at",
-                                        "confirmed_by", "version", "updated_at"])
+                                        "confirmed_by", "conflict_warnings", "version", "updated_at"])
         _update_appointment_lead(
             appointment=appointment, organization_id=organization_id, branch_id=branch_id,
             actor_id=actor_id, status=Lead.Status.APPOINTMENT_REQUIRED,
@@ -709,6 +712,7 @@ def reschedule_appointment(*, appointment_id: UUID, organization_id: UUID, branc
             action="appointment.rescheduled", aggregate_type="appointment", aggregate_id=appointment.id,
             aggregate_version=appointment.version, correlation_id=appointment.id,
             details={"before": before, "starts_at": starts_at.isoformat(), "ends_at": ends_at.isoformat(),
-                     "reason": reason.strip(), "confirmation_required": True},
+                     "reason": reason.strip(), "confirmation_required": True,
+                     "conflict_warnings": warnings},
         )
         return appointment

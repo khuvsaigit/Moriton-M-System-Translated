@@ -201,6 +201,88 @@ class Visit(ScopedRecord):
         indexes = [models.Index(fields=["organization_id", "branch_id", "arrived_at"])]
 
 
+class InpatientEpisode(ScopedRecord):
+    """Branch-scoped inpatient stay; priority recommendations never replace vet decisions."""
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "Active"
+        DISCHARGED = "DISCHARGED", "Discharged"
+
+    horse = models.ForeignKey(Horse, on_delete=models.PROTECT, related_name="inpatient_episodes")
+    visit = models.ForeignKey(Visit, null=True, blank=True, on_delete=models.PROTECT, related_name="inpatient_episodes")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
+    admitted_at = models.DateTimeField()
+    discharged_at = models.DateTimeField(null=True, blank=True)
+    primary_practitioner_id = models.UUIDField(null=True, blank=True)
+    location = models.CharField(max_length=120, blank=True)
+    commercial_flags = models.JSONField(default=list, blank=True)
+    stable_since = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organization_id", "branch_id", "horse"],
+            condition=models.Q(status="ACTIVE"), name="inpatient_active_horse_unique")]
+        indexes = [models.Index(fields=["organization_id", "branch_id", "status", "admitted_at"], name="registry_inpa_organi_3b2f8c_idx")]
+
+
+class InpatientAssessment(ScopedRecord):
+    """Immutable snapshot of the mandatory daily clinical assessment and rule recommendation."""
+    class Priority(models.TextChoices):
+        P1 = "P1", "Critical"
+        P2 = "P2", "Urgent"
+        P3 = "P3", "Scheduled"
+        P4 = "P4", "Routine"
+
+    episode = models.ForeignKey(InpatientEpisode, on_delete=models.PROTECT, related_name="assessments")
+    assessed_at = models.DateTimeField()
+    assessment_date = models.DateField()
+    clinical_data = models.JSONField(default=dict)
+    recommended_priority = models.CharField(max_length=2, choices=Priority.choices)
+    recommendation_reasons = models.JSONField(default=list, blank=True)
+    review_required = models.BooleanField(default=True)
+    rule_version = models.CharField(max_length=32, default="moriton-priority-v1")
+
+    class Meta:
+        indexes = [models.Index(fields=["organization_id", "branch_id", "episode", "assessed_at"], name="registry_inpa_organi_b7233f_idx")]
+
+
+class InpatientPriorityReview(ScopedRecord):
+    """Append-only veterinary confirmation/override of one recommendation."""
+    assessment = models.ForeignKey(InpatientAssessment, on_delete=models.PROTECT, related_name="reviews")
+    priority = models.CharField(max_length=2, choices=InpatientAssessment.Priority.choices)
+    reason = models.TextField(blank=True)
+    reviewed_at = models.DateTimeField()
+    reviewed_by = models.UUIDField()
+
+    class Meta:
+        indexes = [models.Index(fields=["organization_id", "branch_id", "assessment", "reviewed_at"], name="registry_inpa_organi_58b1d7_idx")]
+
+
+class InpatientPriorityList(ScopedRecord):
+    """Versioned next-day list; incomplete assessments lock the version for review."""
+    class Status(models.TextChoices):
+        LOCKED = "LOCKED", "Locked: incomplete"
+        PENDING_REVIEW = "PENDING_REVIEW", "Pending review"
+        APPROVED = "APPROVED", "Approved"
+        PUBLISHED = "PUBLISHED", "Published"
+
+    service_date = models.DateField()
+    assessment_date = models.DateField()
+    revision = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.LOCKED)
+    items = models.JSONField(default=list, blank=True)
+    blockers = models.JSONField(default=list, blank=True)
+    generated_at = models.DateTimeField()
+    generated_by = models.UUIDField()
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.UUIDField(null=True, blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organization_id", "branch_id", "service_date", "revision"],
+            name="inpatient_priority_list_revision_unique")]
+        indexes = [models.Index(fields=["organization_id", "branch_id", "service_date", "revision"],
+            name="registry_inpa_organi_0c9e21_idx")]
+
+
 class VisitAssignment(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization_id = models.UUIDField(db_index=True)
@@ -448,6 +530,7 @@ class Appointment(ScopedRecord):
     horse = models.ForeignKey(Horse, on_delete=models.PROTECT, related_name="appointments")
     request_key = models.CharField(max_length=120, blank=True)
     request_fingerprint = models.CharField(max_length=64, blank=True)
+    conflict_warnings = models.JSONField(default=list, blank=True)
     lead = models.ForeignKey(Lead, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
     visit = models.ForeignKey(Visit, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")
     practitioner = models.ForeignKey(Practitioner, null=True, blank=True, on_delete=models.PROTECT, related_name="appointments")

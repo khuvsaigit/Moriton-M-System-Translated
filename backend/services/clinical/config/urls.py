@@ -29,6 +29,11 @@ from registry.release_api import (
     LeadUpdateView, RosterEntryCreateView, RosterPractitionerCreateView, RosterReadView, RosterResourceCreateView,
 )
 from registry.screening_api import ScreeningAnswerCreateView, ScreeningFormListView, ScreeningReviewQueueView
+from registry.priority_api import (
+    InpatientAssessmentListCreateView, InpatientEpisodeActionsView, InpatientEpisodeListCreateView,
+    InpatientPriorityReviewView, InpatientPriorityListView, InpatientPriorityListActionView,
+    InpatientAssignmentSuggestionsView, InpatientAssignmentView,
+)
 
 urlpatterns = [
     path("api/v1/session", CurrentSessionView.as_view()),
@@ -62,6 +67,14 @@ urlpatterns = [
     path("api/v1/appointment-configuration/<str:kind>/<uuid:row_id>", AppointmentConfigurationItemView.as_view()),
     path("api/v1/appointment-availability", AppointmentAvailabilityView.as_view()),
     path("api/v1/appointments/<uuid:appointment_id>/actions", AppointmentActionView.as_view()),
+    path("api/v1/inpatient/episodes", InpatientEpisodeListCreateView.as_view()),
+    path("api/v1/inpatient/episodes/<uuid:episode_id>/actions", InpatientEpisodeActionsView.as_view()),
+    path("api/v1/inpatient/episodes/<uuid:episode_id>/assessments", InpatientAssessmentListCreateView.as_view()),
+    path("api/v1/inpatient/assessments/<uuid:assessment_id>/review", InpatientPriorityReviewView.as_view()),
+    path("api/v1/inpatient/priority-lists", InpatientPriorityListView.as_view()),
+    path("api/v1/inpatient/priority-lists/<uuid:list_id>/actions", InpatientPriorityListActionView.as_view()),
+    path("api/v1/inpatient/episodes/<uuid:episode_id>/assignment-suggestions", InpatientAssignmentSuggestionsView.as_view()),
+    path("api/v1/inpatient/episodes/<uuid:episode_id>/assignment", InpatientAssignmentView.as_view()),
     path("api/v1/visits/<uuid:visit_id>/arrival", VisitArrivalView.as_view()),
     path("api/v1/visits/<uuid:visit_id>/assignments", VisitAssignmentView.as_view()),
     path("api/v1/visits/<uuid:visit_id>/draft-notes", VisitDraftNoteView.as_view()),

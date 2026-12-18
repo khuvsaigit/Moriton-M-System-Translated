@@ -313,6 +313,7 @@ def _appointment_json(appointment: Appointment) -> dict:
             "assignment_reason": appointment.assignment_reason,
             "assignment_approved_by": str(appointment.assignment_approved_by) if appointment.assignment_approved_by else None,
             "assignment_approved_at": appointment.assignment_approved_at.isoformat() if appointment.assignment_approved_at else None,
+            "conflict_warnings": appointment.conflict_warnings or [],
             "calendly_reference": appointment.calendly_reference, "sync_state": appointment.sync_state,
             "version": appointment.version,
             "visit_created": False, "clinical_clearance_granted": False}

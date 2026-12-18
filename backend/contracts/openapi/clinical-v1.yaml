@@ -233,7 +233,7 @@ paths:
         - {in: query, name: days, schema: {type: integer, minimum: 1, maximum: 14, default: 7}}
         - {in: query, name: step_minutes, schema: {type: integer, enum: [5, 10, 15, 20, 30, 60], default: 15}}
         - {in: query, name: horse_id, schema: {type: string, format: uuid}}
-      responses: {'200': {description: 'Only slots satisfying configured branch hours, service duration/buffers, practitioner roster/qualifications, resource availability and overlap checks; travel, continuity and supervision are not yet configured.'}}
+      responses: {'200': {description: 'Slots satisfying configured branch hours, service duration/buffers, practitioner roster/qualifications and resource type; overlaps are returned as warnings and do not filter the slot; travel, continuity and supervision are not yet configured.'}}
   /roster/resources:
     post:
       operationId: createBranchScheduleResource
@@ -256,8 +256,126 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/AppointmentRequest'}
       responses:
-        '201': {description: Requested slot validated against service duration/buffers, hours, recorded roster and qualifications; optionally linked to a lead}
-        '409': {description: Resource, practitioner, horse conflict or invalid configured booking rule}
+        '201': {description: Requested slot validated against configured service rules; overlap conditions are returned as warnings and do not block the request}
+        '409': {description: Invalid configured booking rule or idempotency-key mismatch}
+  /inpatient/episodes:
+    get:
+      operationId: listActiveInpatientEpisodes
+      security: [{sessionAuth: []}]
+      responses: {'200': {description: Branch-scoped active inpatient episodes and latest advisory priority recommendations; inpatient.read required}}
+    post:
+      operationId: admitInpatientEpisode
+      security: [{sessionAuth: []}]
+      description: Creates an active episode without assigning a temporary priority; requires inpatient.manage and a same-branch horse.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [horse_id]
+              properties:
+                horse_id: {type: string, format: uuid}
+                visit_id: {type: string, format: uuid}
+                admitted_at: {type: string, format: date-time}
+                location: {type: string, maxLength: 120}
+      responses: {'201': {description: Active inpatient episode recorded with audit}, '403': {description: inpatient.manage required}}
+  /inpatient/episodes/{episode_id}/actions:
+    post:
+      operationId: updateInpatientEpisode
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: episode_id, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, expected_version]
+              properties:
+                action: {type: string, enum: [discharge, commercial_flags]}
+                expected_version: {type: integer, minimum: 1}
+                flags: {type: array, items: {type: string, enum: [PUREBRED, RACEHORSE, VIP_OWNER]}}
+      responses: {'200': {description: Discharge or commercial flags updated with audit}, '403': {description: Relevant inpatient permission required}, '409': {description: Stale episode version}}
+  /inpatient/episodes/{episode_id}/assessments:
+    get:
+      operationId: listInpatientAssessments
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: episode_id, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: Assessment history and mandatory daily field names; inpatient.read required}}
+    post:
+      operationId: recordInpatientAssessment
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: episode_id, required: true, schema: {type: string, format: uuid}}]
+      description: Stores the complete daily assessment and a rule-versioned recommendation. Does not confirm the priority or initiate treatment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clinical_data]
+              properties:
+                clinical_data: {type: object, required: [daily_fields, rule_inputs], properties: {daily_fields: {type: object}, rule_inputs: {type: object}}}
+      responses: {'201': {description: Immutable assessment and advisory recommendation recorded with audit}, '403': {description: inpatient.assessment.create required}, '400': {description: Missing required assessment fields or invalid rule inputs}}
+  /inpatient/assessments/{assessment_id}/review:
+    post:
+      operationId: reviewInpatientPriority
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: assessment_id, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [priority]
+              properties:
+                priority: {type: string, enum: [P1, P2, P3, P4]}
+                reason: {type: string}
+      responses: {'200': {description: Authorized veterinarian decision appended to history and audit}, '403': {description: Vet review or downgrade permission required}, '400': {description: Override reason or stability requirement not met}}
+  /inpatient/priority-lists:
+    get:
+      operationId: listInpatientPriorityLists
+      security: [{sessionAuth: []}]
+      responses: {'200': {description: Branch-scoped versioned next-day list snapshots and local schedule defaults; inpatient.read required}}
+    post:
+      operationId: generateInpatientPriorityList
+      security: [{sessionAuth: []}]
+      description: Creates a branch-local next-day snapshot; incomplete assessments or missing veterinarian decisions lock approval.
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {service_date: {type: string, format: date}}}
+      responses: {'201': {description: Versioned snapshot generated; inpatient.priority_list.generate required}, '400': {description: Invalid service date}}
+  /inpatient/priority-lists/{list_id}/actions:
+    post:
+      operationId: actOnInpatientPriorityList
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: list_id, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [action, expected_version], properties: {action: {type: string, enum: [approve, publish]}, expected_version: {type: integer, minimum: 1}}}
+      responses: {'200': {description: List approved or published with audit; publish queues a notification intent}, '403': {description: Action-specific list permission required}, '400': {description: List incomplete, wrong state, or stale version}}
+  /inpatient/episodes/{episode_id}/assignment-suggestions:
+    get:
+      operationId: suggestInpatientPractitioners
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: episode_id, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: On-shift candidates ranked by configured qualification, continuity and workload; inpatient.read required}}
+  /inpatient/episodes/{episode_id}/assignment:
+    post:
+      operationId: assignInpatientPractitioner
+      security: [{sessionAuth: []}]
+      parameters: [{in: path, name: episode_id, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [practitioner_id, expected_version], properties: {practitioner_id: {type: string, format: uuid}, expected_version: {type: integer, minimum: 1}, reason: {type: string}}}
+      responses: {'200': {description: Assignment recorded with version check and audit; inpatient.assignment.manage required}, '403': {description: inpatient.assignment.manage required}, '400': {description: Practitioner is off shift or lacks configured qualification}}
   /leads:
     get:
       operationId: listLeads
@@ -739,5 +857,9 @@ components:
         urgency: {type: string, enum: [ROUTINE, URGENT, EMERGENCY]}
         reason: {type: string, maxLength: 4000}
         notes: {type: string, maxLength: 4000}
+        conflict_warnings:
+          type: array
+          readOnly: true
+          items: {type: object, properties: {appointment_id: {type: string, format: uuid}, conflict_types: {type: array, items: {type: string}}, status: {type: string}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}}}
   securitySchemes:
     sessionAuth: {type: apiKey, in: cookie, name: sessionid}

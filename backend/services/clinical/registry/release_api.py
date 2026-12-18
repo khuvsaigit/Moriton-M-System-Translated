@@ -787,28 +787,45 @@ class AppointmentAvailabilityView(APIView):
                             and row.valid_from <= start and (row.valid_until is None or row.valid_until >= end)}
                         if not set(service.qualification_codes).issubset(codes):
                             continue
-                        if any(row.practitioner_id == person.id and row.starts_at < end and row.ends_at > start for row in appointments):
-                            continue
-                        if horse_id and any(row.horse_id == horse_id and row.starts_at < end and row.ends_at > start for row in appointments):
-                            continue
+                        candidate_warnings = []
+                        for booked in appointments:
+                            if not (booked.starts_at < end and booked.ends_at > start):
+                                continue
+                            kinds = []
+                            if horse_id and booked.horse_id == horse_id:
+                                kinds.append("horse")
+                            if booked.practitioner_id == person.id:
+                                kinds.append("practitioner")
+                            if kinds:
+                                candidate_warnings.append({"appointment_id": str(booked.id), "conflict_types": kinds,
+                                    "status": booked.status, "starts_at": booked.starts_at.isoformat(),
+                                    "ends_at": booked.ends_at.isoformat()})
                         workload = sum(1 for row in appointments if row.practitioner_id == person.id
                             and row.starts_at.astimezone(zone).date() == start.date())
                         eligible.append({"id": str(person.id), "display_name": person.display_name,
-                            "recommendation_reasons": ["qualified", "on roster", "no practitioner conflict"],
+                            "recommendation_reasons": ["qualified", "on roster"] + (["conflict warning"] if candidate_warnings else ["no practitioner or horse conflict"]),
+                            "conflict_warnings": candidate_warnings,
                             "appointments_that_day": workload})
                     eligible.sort(key=lambda row: (row["appointments_that_day"], row["display_name"].casefold()))
-                    available_resources = [row for row in resources if (not service.required_resource_type
-                        or row.resource_type == service.required_resource_type)
-                        and not any(item.resource_id == row.id and item.starts_at < end and item.ends_at > start for item in appointments)]
+                    available_resources = []
+                    for row in resources:
+                        if service.required_resource_type and row.resource_type != service.required_resource_type:
+                            continue
+                        resource_warnings = [{"appointment_id": str(item.id), "conflict_types": ["resource"],
+                            "status": item.status, "starts_at": item.starts_at.isoformat(), "ends_at": item.ends_at.isoformat()}
+                            for item in appointments if item.resource_id == row.id and item.starts_at < end and item.ends_at > start]
+                        available_resources.append({"id": str(row.id), "name": row.name,
+                            "resource_type": row.resource_type, "conflict_warnings": resource_warnings})
                     if eligible and (not service.required_resource_type or available_resources):
                         slots.append({"starts_at": start.isoformat(), "ends_at": end.isoformat(),
                             "service_code": service.code, "practitioners": eligible,
-                            "resources": [{"id": str(row.id), "name": row.name, "resource_type": row.resource_type}
-                                for row in available_resources]})
+                            "resources": available_resources,
+                            "has_conflict_warnings": any(row["conflict_warnings"] for row in eligible)
+                                or any(row["conflict_warnings"] for row in available_resources)})
                     cursor += step
             return Response({"items": slots, "timezone": str(zone), "step_minutes": step,
                 "duration_minutes": length, "service_code": service.code,
-                "note": "Only branch hours, recorded roster, configured qualification, resource and overlap rules are applied. Travel, supervision and continuity rules are not configured."})
+                "note": "Branch hours, roster, qualifications, and resource types are validated. Conflicts are warnings and do not block booking. Travel, supervision, and continuity rules are not configured."})
 
 
 LEAD_STATUSES = {value for value, _label in Lead.Status.choices}

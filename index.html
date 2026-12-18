@@ -602,6 +602,36 @@
 
       <!-- ====== INPATIENT ====== -->
       <section class="page" id="page-inpatient">
+        <div class="card" id="inpatient-priority-area" hidden>
+          <div class="ch" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>Clinical priority review · inpatient workflow</span>
+            <button type="button" class="btn btn-sm" id="inpatient-priority-refresh">Refresh priority list</button>
+          </div>
+          <p class="muted">Recommendations are advisory. An authorized veterinarian must review and confirm each clinical priority. Conflict warnings and unresolved rule interpretations require staff judgment.</p>
+          <div id="inpatient-priority-status" class="p1-api-status" role="status" aria-live="polite"></div>
+          <form id="inpatient-episode-form" class="fg r3 wb-form">
+            <div class="fld"><label for="inpatient-priority-horse">Admit horse</label><select class="inp" id="inpatient-priority-horse" name="horse_id" required></select></div>
+            <div class="fld"><label for="inpatient-priority-location">Location / stall</label><input class="inp" id="inpatient-priority-location" name="location" maxlength="120"></div>
+            <div class="fld"><label>&nbsp;</label><button class="btn btn-p" type="submit">Create inpatient episode</button></div>
+          </form>
+          <div id="inpatient-priority-records" class="wb-table-wrap"></div>
+          <div class="ch" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px">
+            <span>Daily priority list</span>
+            <button type="button" class="btn btn-sm btn-p" id="inpatient-generate-priority-list" hidden>Generate next-day list</button>
+          </div>
+          <p class="muted" id="inpatient-priority-list-status">The daily list is generated for the next service day. Missing assessments or veterinarian decisions lock the list.</p>
+          <div id="inpatient-priority-list-records" class="wb-table-wrap"></div>
+          <form id="inpatient-assessment-form" class="wb-form" hidden>
+            <h3>Daily inpatient assessment</h3>
+            <div class="fld"><label for="inpatient-assessment-episode">Active inpatient episode</label><select class="inp" name="episode_id" id="inpatient-assessment-episode" required></select></div>
+            <div class="fg r3" id="inpatient-assessment-daily-fields"></div>
+            <h4>Clinical findings used for the advisory recommendation</h4>
+            <p class="muted">Enter only findings documented by the treating veterinarian. The priority remains unconfirmed until reviewed.</p>
+            <div class="fg r3" id="inpatient-assessment-rule-fields"></div>
+            <div class="wb-form-actions"><button class="btn btn-p" type="submit">Save assessment and calculate recommendation</button></div>
+          </form>
+          <div id="inpatient-assessment-history" class="wb-table-wrap"></div>
+        </div>
         <div class="ph">
           <div class="ph-l">
             <div class="ph-title">🏥 Inpatient care</div>

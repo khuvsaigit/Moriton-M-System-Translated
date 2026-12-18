@@ -9,6 +9,7 @@ export function localApiBase(value) {
 
 const sections = [
   ['branch', 'Current branch', ['branch.read'], '🏢'],
+  ['inpatient-priority-area', 'Inpatient priority review', ['inpatient.read', 'inpatient.manage', 'inpatient.assessment.create', 'inpatient.priority.review'], '🏥'],
   ['leads', 'Lead management', ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'intake.operator.create', 'call24.intake.create'], '📞'],
   ['appointments', 'Appointments and roster', ['appointment.read', 'appointment.request', 'roster.read', 'roster.manage'], '🗓️'],
   ['audit', 'Audit history', ['audit.read'], '📋'],
@@ -88,7 +89,7 @@ if (typeof document !== 'undefined') initialize();
 
 function initialize() {
   const $ = (id) => document.getElementById(id);
-  const placements = { branch: 'page-dashboard', leads: 'page-leads', appointments: 'page-planned', audit: 'page-history' };
+  const placements = { branch: 'page-dashboard', 'inpatient-priority-area': 'page-inpatient', leads: 'page-leads', appointments: 'page-planned', audit: 'page-history' };
   for (const [id, target] of Object.entries(placements)) {
     const area = $(id);
     area.classList.remove('page', 'wb-page');
@@ -101,6 +102,7 @@ function initialize() {
   for (const id of ['p1-nav-heading', 'p1-nav-list', 'p1-drawer-heading', 'p1-drawer-list']) $(id).hidden = true;
   let client, session, profile = null, cursor = null, branchTimezone = 'Asia/Ulaanbaatar', screeningForms = [], screeningVisits = [];
   let clinicalVisits = [], currentClinicalNote = null;
+  let inpatientEpisodes = [];
   const can = (permission) => session?.permissions.includes(permission);
   const element = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = String(text); return node; };
   function message(text, error = false) { $('p1-status').textContent = text; $('p1-status').className = error ? 'error' : 'ok'; }
@@ -118,6 +120,10 @@ function initialize() {
     restoreLegacyMenus();
     for (const [id] of sections) $(id).hidden = true;
     $('leads').hidden = true; $('call-intake-form').reset();
+    $('inpatient-priority-area').hidden = true;
+    $('inpatient-priority-records').replaceChildren(); $('inpatient-assessment-history').replaceChildren();
+    $('inpatient-episode-form').reset(); $('inpatient-assessment-form').reset(); $('inpatient-assessment-form').hidden = true;
+    inpatientEpisodes = [];
     $('workbench-home').hidden = true; $('workbench-home').classList.remove('active');
     $('p1-connect-card').hidden = false;
     for (const id of ['appointment-records', 'roster-records', 'audit-records']) $(id).replaceChildren();
@@ -156,6 +162,7 @@ function initialize() {
         : active === 'page-waiting' ? $('api-waiting-status')
         : active === 'page-planned' ? $('schedule-status')
         : active === 'page-history' ? $('audit-status')
+        : active === 'page-inpatient' ? $('inpatient-priority-status')
           : active === 'page-exam' && !$('screening-area').hidden ? $('screening-status')
             : active === 'page-pharmacy' && !$('p1-pharmacy-area').hidden ? $('p1-pharmacy-status') : $('p1-status');
       target.textContent = error.message; target.className = 'p1-api-status error';
@@ -232,6 +239,11 @@ function initialize() {
   const canLeads = can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('intake.operator.create') || can('call24.intake.create');
     $('leads').hidden = !canLeads;
     $('appointments').hidden = !can('appointment.read') && !can('appointment.request') && !can('roster.read') && !can('roster.manage');
+    const canInpatientPriority = ['inpatient.read', 'inpatient.manage', 'inpatient.assessment.create', 'inpatient.priority.review', 'inpatient.priority_list.generate', 'inpatient.priority_list.approve', 'inpatient.priority_list.publish', 'inpatient.assignment.manage']
+      .some((permission) => can(permission));
+    $('inpatient-priority-area').hidden = !canInpatientPriority;
+    $('inpatient-episode-form').hidden = !can('inpatient.manage') || !can('registry.read');
+    $('inpatient-assessment-form').hidden = !can('inpatient.assessment.create');
     $('lead-management-area').hidden = !canLeads;
     $('call-intake-card').hidden = !(can('intake.operator.create') || can('call24.intake.create'));
     $('lead-create-choice-field').hidden = !can('lead.create');
@@ -251,6 +263,7 @@ function initialize() {
       register: ['registry.create', 'registry.read'],
       waiting: ['visit.read'],
       planned: ['appointment.read', 'appointment.request', 'roster.read', 'roster.manage'],
+      inpatient: ['inpatient.read', 'inpatient.manage', 'inpatient.assessment.create', 'inpatient.priority.review', 'inpatient.priority_list.generate', 'inpatient.priority_list.approve', 'inpatient.priority_list.publish', 'inpatient.assignment.manage'],
       leads: ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create', 'reception.read', 'reception.create', 'intake.operator.create', 'call24.intake.create'],
       history: ['audit.read'],
       pharmacy: ['pharmacy.read', 'pharmacy.prescribe'],
@@ -267,6 +280,7 @@ function initialize() {
         dashboard: ['branch.read'], register: ['registry.create', 'registry.read'],
         waiting: ['visit.read'], exam: ['screening.read', 'screening.review.read', 'clinical_note.draft.write'],
         planned: ['appointment.read', 'appointment.request', 'roster.read', 'roster.manage'],
+        inpatient: ['inpatient.read', 'inpatient.manage', 'inpatient.assessment.create', 'inpatient.priority.review', 'inpatient.priority_list.generate', 'inpatient.priority_list.approve', 'inpatient.priority_list.publish', 'inpatient.assignment.manage'],
         pharmacy: ['pharmacy.read', 'pharmacy.prescribe'], leads: ['lead.read', 'lead.create', 'lead.update', 'lead.activity.create', 'reception.read', 'reception.create', 'intake.operator.create', 'call24.intake.create'],
         history: ['audit.read'],
       };
@@ -276,7 +290,7 @@ function initialize() {
         if (pageNode) pageNode.hidden = !allowed;
         for (const item of document.querySelectorAll(`[data-page="${page}"]`)) item.hidden = !allowed;
       }
-      for (const page of ['inpatient', 'timesheet', 'lab', 'review', 'finance', 'kpi', 'report', 'admin']) {
+      for (const page of ['timesheet', 'lab', 'review', 'finance', 'kpi', 'report', 'admin']) {
         const pageNode = $(`page-${page}`); if (pageNode) pageNode.hidden = true;
         document.querySelectorAll(`[data-page="${page}"]`).forEach((item) => { item.hidden = true; });
       }
@@ -394,7 +408,7 @@ function initialize() {
     if (can('appointment.read')) {
       const result = await client.request('/api/v1/appointments?' + query);
       if (result.workload?.length) $('schedule-status').textContent = `Workload in selected window: ${result.workload.map((row) => `${row.practitioner_id.slice(0, 8)} ${row.appointments} appointments / ${row.scheduled_minutes} min${row.remaining_shift_minutes === null ? '' : ` / ${row.remaining_shift_minutes} shift min left`}${row.over_capacity ? ' OVER CAPACITY' : ''}`).join(' · ')}`;
-      table('appointment-records', ['Horse', 'Service / setting', 'Window', 'Status/version', 'Sync', 'Actions'], result.items.map((row) => {
+      table('appointment-records', ['Horse', 'Service / setting', 'Window', 'Status/version', 'Conflict warnings', 'Sync', 'Actions'], result.items.map((row) => {
         const actions = element('div'); actions.className = 'actions';
         const mutate = (action) => async () => {
           const body = { action, expected_version: row.version };
@@ -452,11 +466,208 @@ function initialize() {
         if (['REQUESTED', 'CONFIRMED'].includes(row.status)) for (const [action, label] of [['reschedule', 'Reschedule'], ['cancel', 'Cancel']]) if (can('appointment.' + action)) actions.append(button(label, mutate(action)));
         return [horseNames.get(row.horse_id) || row.horse_id,
           [row.service_code || 'Service not specified', row.care_setting, row.arrival_type, row.urgency].join(' · '),
-          `${row.starts_at} – ${row.ends_at}`, `${row.status} / ${row.version}`, row.sync_state, actions];
+          `${row.starts_at} – ${row.ends_at}`, `${row.status} / ${row.version}`,
+          row.conflict_warnings?.length ? row.conflict_warnings.map((warning) => `${warning.conflict_types.join('+')} with ${warning.appointment_id.slice(0, 8)}`).join('; ') : 'None',
+          row.sync_state, actions];
       }));
     }
     if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.activity.create')) await loadLeadManagement();
   }
+
+  const inpatientDailyLabels = {
+    daily_treatment_notes: 'Daily treatment notes', current_clinical_condition: 'Current clinical condition',
+    treatment_changes: 'Treatment changes', changes_since_previous_assessment: 'Changes since previous assessment',
+    p1_p2_monitoring_confirmation: 'Treatment monitoring and confirmation for P1–P2',
+    response_to_treatment: 'Response to treatment', latest_observations_vital_signs: 'Latest observations and vital signs',
+    surgery_procedure_details: 'Surgery/procedure date and postoperative symptoms', respiratory_status: 'Respiratory status',
+    cardiovascular_status: 'Cardiovascular status', neurological_status: 'Neurological status', mobility_status: 'Mobility status',
+    gastrointestinal_status: 'Gastrointestinal status', infectious_isolation_status: 'Infectious disease/isolation status',
+    foal_pregnancy_postpartum_status: 'Foal, pregnancy, or postpartum status',
+    continuous_treatment_monitoring_frequency: 'Continuous treatment and monitoring frequency',
+    next_treatment_scheduled_time: 'Next treatment and scheduled time',
+    surgery_diagnostics_scheduled_tomorrow: 'Surgery or diagnostics scheduled for tomorrow', repeat_tests: 'Repeat tests',
+    pending_urgent_test_results: 'Pending urgent test results', duty_veterinarian_handover_notes: 'Duty veterinarian handover notes',
+    discharge_readiness: 'Readiness for discharge', owner_update_contact_record: 'Owner update/contact record',
+    treating_veterinarian_recommended_priority: 'Priority recommended by treating veterinarian',
+  };
+  const inpatientRuleLabels = {
+    difficulty_breathing_or_oxygen: 'Difficulty breathing or oxygen required', cardiovascular_unstable: 'Cardiovascular function unstable',
+    cannot_stand_or_severe_neurological: 'Cannot stand or severe neurological disorder',
+    serious_infectious_isolation: 'Serious condition under infectious isolation', critical_or_premature_foal: 'Critically ill or premature foal',
+    foal_bottle_feeding: 'Foal requires bottle feeding', major_injury: 'Fracture, severe wound, or major injury',
+    continuous_critical_treatment: 'Continuous critical treatment required', life_threatening_or_clinically_unstable: 'Life-threatening or clinically unstable',
+    major_emergency_surgery_within_five_days: 'Within five days after emergency/major surgery',
+    minor_or_scheduled_surgery: 'Minor or scheduled surgery', high_risk_mare_or_postpartum_complication: 'High-risk mare/postpartum complication',
+    acute_colic_or_related_severe_condition: 'Acute colic or related severe condition', hourly_treatment_or_observation: 'Hourly treatment/observation',
+    treatment_every_two_to_four_hours: 'Treatment/observation every 2–4 hours', urgent_test_result_may_change_treatment: 'Urgent test result may change treatment',
+    once_or_twice_daily_treatment: 'Treatment once or twice daily', surgery_tomorrow: 'Surgery scheduled tomorrow',
+    diagnostic_procedure_tomorrow: 'Diagnostic procedure scheduled tomorrow', stable_routine_inpatient: 'Stable inpatient receiving routine care',
+    stable_isolated_routine_treatment: 'Stable isolated horse needing routine treatment',
+    clinically_stable_awaiting_discharge: 'Clinically stable and awaiting discharge', sudden_fever: 'Sudden fever',
+    sudden_temperature_change: 'Sudden temperature increase or decrease since last assessment',
+    increased_respiratory_rate: 'Increased respiratory rate', increased_heart_rate: 'Increased heart rate',
+    irregular_heart_rhythm: 'Irregular heart rhythm', reduced_appetite: 'Reduced appetite',
+    dehydration: 'Dehydration', increased_discomfort: 'Increased discomfort', reduced_movement: 'Reduced movement',
+    clinically_stable: 'Clinically stable for downgrade observation',
+  };
+  function addInpatientField(container, label, name, type = 'textarea', options = []) {
+    const field = element('div'); field.className = 'fld';
+    const caption = element('label', label); caption.htmlFor = `inpatient-field-${name}`; field.append(caption);
+    let input;
+    if (type === 'select') {
+      input = element('select'); input.className = 'inp'; input.add(new Option('Select an option', ''));
+      options.forEach(([value, text]) => input.add(new Option(text, value)));
+    } else if (type === 'textarea') {
+      input = element('textarea'); input.className = 'inp'; input.rows = 2; input.placeholder = 'Enter value or N/A with reason';
+    } else {
+      input = element('input'); input.className = 'inp'; input.type = type;
+      if (type === 'number') input.min = '0';
+    }
+    input.id = `inpatient-field-${name}`; input.name = name;
+    if (type !== 'checkbox') input.required = true;
+    field.append(input); container.append(field); return input;
+  }
+  function buildInpatientAssessmentForm() {
+    const daily = $('inpatient-assessment-daily-fields');
+    if (daily.dataset.ready) return;
+    for (const [key, label] of Object.entries(inpatientDailyLabels)) {
+      const type = key === 'treating_veterinarian_recommended_priority' ? 'select' : 'textarea';
+      const input = addInpatientField(daily, label, `daily:${key}`, type,
+        type === 'select' ? [['P1','P1 — Critical'], ['P2','P2 — Urgent'], ['P3','P3 — Scheduled'], ['P4','P4 — Routine']] : []);
+      if (type === 'select') input.required = true;
+    }
+    const rules = $('inpatient-assessment-rule-fields');
+    addInpatientField(rules, 'Respiratory rate (per minute)', 'rule:respiratory_rate', 'number');
+    addInpatientField(rules, 'Heart rate (per minute)', 'rule:heart_rate', 'number');
+    addInpatientField(rules, 'Temperature (°C)', 'rule:temperature_c', 'number');
+    addInpatientField(rules, 'Mucous membranes', 'rule:mucous_membranes', 'select',
+      [['normal','Normal'],['pale','Excessively pale'],['red','Excessively red'],['yellow','Yellow'],['other_abnormal','Other abnormal']]);
+    for (const [key, label] of Object.entries(inpatientRuleLabels)) {
+      const field = element('div'); field.className = 'fld';
+      const caption = element('label', label); const input = element('input'); input.type = 'checkbox';
+      input.name = `rule:${key}`; caption.prepend(input); field.append(caption); rules.append(field);
+    }
+    daily.dataset.ready = '1';
+  }
+  async function loadInpatientPriority() {
+    if (!can('inpatient.read')) {
+      $('inpatient-priority-status').textContent = 'This workflow requires the inpatient.read permission to display branch-scoped episodes.';
+      return;
+    }
+    buildInpatientAssessmentForm();
+    const result = await client.request('/api/v1/inpatient/episodes');
+    inpatientEpisodes = result.items;
+    table('inpatient-priority-records', ['Horse / location', 'Priority', 'Latest recommendation', 'Flags', 'Actions'], result.items.map((row) => {
+      const actions = element('div'); actions.className = 'actions';
+      if (can('inpatient.assessment.create')) actions.append(button('Daily assessment', async () => {
+        $('inpatient-assessment-episode').replaceChildren(new Option('Select inpatient episode', ''));
+        inpatientEpisodes.forEach((episode) => $('inpatient-assessment-episode').add(new Option(`${episode.horse_name} · ${episode.location || 'No location'}`, episode.id)));
+        $('inpatient-assessment-episode').value = row.id;
+        $('inpatient-assessment-form').hidden = false;
+        await loadInpatientAssessments(row.id);
+        $('inpatient-assessment-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }));
+      if (can('inpatient.assignment.manage')) actions.append(button('Assign veterinarian', async () => {
+        const suggestions = await client.request(`/api/v1/inpatient/episodes/${row.id}/assignment-suggestions`);
+        if (!suggestions.items.length) { message('No veterinarian is on shift now.'); return; }
+        const choices = suggestions.items.map((item, index) => `${index + 1}. ${item.display_name}${item.continuity_match ? ' · current veterinarian' : ''} · active inpatients ${item.active_inpatient_count} · upcoming appointments ${item.upcoming_appointment_count}${item.eligible ? '' : ' · missing required qualification'}`).join('\n');
+        const selected = Number(window.prompt(`Select a suggested veterinarian:\n${choices}`));
+        const practitioner = suggestions.items[selected - 1]; if (!practitioner) return;
+        if (!practitioner.eligible) { message('This veterinarian is missing a configured required qualification.'); return; }
+        const reason = window.prompt('Assignment reason (optional)') || '';
+        await client.request(`/api/v1/inpatient/episodes/${row.id}/assignment`, { method: 'POST', body: { practitioner_id: practitioner.practitioner_id, expected_version: row.version, reason } });
+        await loadInpatientPriority(); message(`Assigned ${practitioner.display_name}.`);
+      }));
+      const assessment = row.latest_assessment;
+      if (assessment && can('inpatient.priority.review') && !assessment.confirmed_priority) actions.append(button('Review priority', async () => {
+        const value = window.prompt(`Recommended ${assessment.recommended_priority}. Enter P1, P2, P3, or P4 to confirm/override.`)?.trim().toUpperCase();
+        if (!value) return;
+        const reason = value === assessment.recommended_priority ? '' : (window.prompt('Reason for overriding the recommendation') || '').trim();
+        await client.request(`/api/v1/inpatient/assessments/${assessment.id}/review`, { method: 'POST', body: { priority: value, reason } });
+        await loadInpatientPriority(); message('Veterinarian priority decision recorded and audited.');
+      }));
+      if (can('inpatient.flags.chief_veterinarian') || can('inpatient.flags.manage')) actions.append(button('Edit commercial flags', async () => {
+        const entered = window.prompt('Flags, comma separated: PUREBRED, RACEHORSE, VIP_OWNER', row.commercial_flags.join(','));
+        if (entered === null) return;
+        const flags = entered.split(',').map((flag) => flag.trim().toUpperCase()).filter(Boolean);
+        await client.request(`/api/v1/inpatient/episodes/${row.id}/actions`, { method: 'POST', body: {
+          action: 'commercial_flags', flags, expected_version: row.version,
+        } });
+        await loadInpatientPriority(); message('Commercial/VIP flags updated and audited; clinical priority ordering is unchanged.');
+      }));
+      if (can('inpatient.manage') && row.status === 'ACTIVE') actions.append(button('Discharge', async () => {
+        if (!window.confirm(`Record discharge for ${row.horse_name}?`)) return;
+        await client.request(`/api/v1/inpatient/episodes/${row.id}/actions`, { method: 'POST', body: { action: 'discharge', expected_version: row.version } });
+        await loadInpatientPriority(); message('Discharge recorded and audited.');
+      }));
+      return [`${row.horse_name}${row.location ? ` · ${row.location}` : ''}`, row.priority || 'Unassessed',
+        assessment ? `${assessment.recommended_priority}${assessment.confirmed_priority ? ` → ${assessment.confirmed_priority} confirmed` : ' · awaiting veterinarian review'} · ${assessment.recommendation_reasons.join('; ')}` : 'No assessment; no temporary priority assigned',
+        row.commercial_flags.join(', ') || 'None (does not affect clinical order)', actions];
+    }));
+    $('inpatient-priority-status').textContent = result.items.length
+      ? `${result.items.length} active inpatient episode(s). List refreshes from the latest assessment; recommendations are not final until vet review.`
+      : 'No active inpatient episodes in this branch.';
+    $('inpatient-generate-priority-list').hidden = !can('inpatient.priority_list.generate');
+    const listResult = await client.request('/api/v1/inpatient/priority-lists');
+    const lists = listResult.items;
+    table('inpatient-priority-list-records', ['Service date', 'Revision', 'State', 'Blockers / notes', 'Actions'], lists.map((list) => {
+      const actions = element('div'); actions.className = 'actions';
+      if (list.status === 'PENDING_REVIEW' && can('inpatient.priority_list.approve')) actions.append(button('Approve list', async () => {
+        await client.request(`/api/v1/inpatient/priority-lists/${list.id}/actions`, { method: 'POST', body: { action: 'approve', expected_version: list.version } });
+        await loadInpatientPriority(); message('Priority list approved and audited.');
+      }));
+      if (list.status === 'APPROVED' && can('inpatient.priority_list.publish')) actions.append(button('Publish list', async () => {
+        await client.request(`/api/v1/inpatient/priority-lists/${list.id}/actions`, { method: 'POST', body: { action: 'publish', expected_version: list.version } });
+        await loadInpatientPriority(); message('List marked published; notification intent queued pending delivery configuration.');
+      }));
+      const blockers = list.blockers.map((item) => `${item.horse_name}: ${item.issue}`);
+      const orderedItems = list.items.map((item) => `${item.horse_name} ${item.priority}${item.priority_confirmed ? ' confirmed' : ' unconfirmed'}; deterioration ${item.deterioration ? 'yes' : 'no'}; surgery tomorrow ${item.surgery_required_tomorrow ? 'yes' : 'no'}; transport ${item.transport_duration_minutes ?? 'not recorded'} min; pain ${item.pain_severity ?? 'not recorded'}`);
+      const descriptions = [...blockers, ...orderedItems].join('; ') || 'No active inpatient cases';
+      return [list.service_date, list.revision, list.status, descriptions, actions];
+    }));
+    $('inpatient-priority-list-status').textContent = lists.length
+      ? `Assessment deadline ${listResult.assessment_deadline_local}; next-day list generation ${listResult.generation_time_local} branch local time. Latest state: ${lists[0].status}.`
+      : `No list generated. Assessment deadline ${listResult.assessment_deadline_local}; next-day list generation ${listResult.generation_time_local} branch local time.`;
+    if (can('inpatient.manage') && can('registry.read')) {
+      const horses = await client.request('/api/v1/horses?limit=100');
+      options($('inpatient-priority-horse'), horses.items, (horse) => `${horse.name}${horse.tamga ? ` · ${horse.tamga}` : ''}`);
+    }
+  }
+  async function loadInpatientAssessments(episodeId) {
+    const result = await client.request(`/api/v1/inpatient/episodes/${episodeId}/assessments`);
+    table('inpatient-assessment-history', ['Date', 'Recommendation', 'Vet decision', 'Decision reason', 'Recommendation rationale', 'Reviewed by'], result.items.map((row) => [
+      row.assessment_date, row.recommended_priority, row.confirmed_priority || 'Pending vet review',
+      row.override_reason || 'No override', row.recommendation_reasons.join('; '), row.reviewed_by || '—',
+    ]));
+  }
+  $('inpatient-priority-refresh').addEventListener('click', () => run(loadInpatientPriority));
+  $('inpatient-generate-priority-list').addEventListener('click', () => run(async () => {
+    const list = await client.request('/api/v1/inpatient/priority-lists', { method: 'POST', body: {} });
+    await loadInpatientPriority();
+    message(`Revision ${list.revision} generated for ${list.service_date}: ${list.status}${list.blockers.length ? ` (${list.blockers.length} blocker(s))` : ''}.`);
+  }));
+  form('inpatient-episode-form', async (data) => {
+    const row = await client.request('/api/v1/inpatient/episodes', { method: 'POST', body: data });
+    await loadInpatientPriority(); message(`Inpatient episode created for ${row.horse_name}. No priority is assigned until an assessment is recorded.`);
+  });
+  form('inpatient-assessment-form', async () => {
+    const f = $('inpatient-assessment-form'); const data = new FormData(f);
+    const episodeId = data.get('episode_id'), dailyFields = {}, ruleInputs = {};
+    for (const [key, value] of data.entries()) {
+      if (key.startsWith('daily:')) dailyFields[key.slice(6)] = String(value).trim();
+      if (key.startsWith('rule:')) {
+        const name = key.slice(5);
+        if (['respiratory_rate','heart_rate','temperature_c','mucous_membranes'].includes(name)) {
+          if (value !== '') ruleInputs[name] = ['respiratory_rate','heart_rate','temperature_c'].includes(name) ? Number(value) : String(value);
+        } else ruleInputs[name] = true;
+      }
+    }
+    for (const input of f.querySelectorAll('input[type="checkbox"][name^="rule:"]')) if (!input.checked) ruleInputs[input.name.slice(5)] = false;
+    const row = await client.request(`/api/v1/inpatient/episodes/${episodeId}/assessments`, { method: 'POST', body: { clinical_data: { daily_fields: dailyFields, rule_inputs: ruleInputs } } });
+    f.reset(); $('inpatient-assessment-form').hidden = true;
+    await loadInpatientAssessments(episodeId); await loadInpatientPriority();
+    message(`Assessment recorded. Advisory recommendation: ${row.recommended_priority}. Authorized veterinarian review is required.`);
+  });
 
   const leadStatusLabels = {
     NEW: 'New', UNDER_REVIEW: 'Under review', CONTACT_ATTEMPTED: 'Contact attempted', CONTACTED: 'Contacted',
@@ -868,6 +1079,7 @@ function initialize() {
     if (page === 'history' && can('audit.read')) run(() => loadAudit());
     if (page === 'pharmacy') run(loadP1Pharmacy);
     if (page === 'waiting') run(loadVisits);
+    if (page === 'inpatient') run(loadInpatientPriority);
     if (page === 'exam' && (can('screening.read') || can('screening.review.read'))) run(loadScreening);
     if (page === 'exam' && can('clinical_note.draft.write') && can('visit.read')) run(loadClinicalDrafts);
   };
@@ -917,6 +1129,7 @@ function initialize() {
     if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('intake.operator.create') || can('call24.intake.create')) await loadLeadManagement();
     if (can('visit.read')) await loadVisits();
     if (can('clinical_note.draft.write') && can('visit.read')) await loadClinicalDrafts();
+    if (can('inpatient.read')) await loadInpatientPriority();
     if (document.querySelector('.page.active')?.id === 'page-pharmacy') await loadP1Pharmacy();
     if (uatAuth) {
       if (typeof window.nav === 'function') window.nav(can('lead.read') || can('lead.create') || can('reception.read') ? 'leads' : can('visit.read') ? 'waiting' : can('registry.read') || can('registry.create') ? 'register' : 'dashboard');
@@ -1000,9 +1213,11 @@ function initialize() {
       try { sessionStorage.setItem('moriton.pending.appointment', JSON.stringify(pending)); } catch {}
     }
     body.idempotency_key = pending.key;
-    await client.request('/api/v1/appointments', { method: 'POST', body });
+    const result = await client.request('/api/v1/appointments', { method: 'POST', body });
     try { sessionStorage.removeItem('moriton.pending.appointment'); } catch {}
-    await loadSchedule(); message('Appointment request saved once; server-side rules run again before confirmation.');
+    await loadSchedule(); message(result.conflict_warnings?.length
+      ? `Appointment request saved with ${result.conflict_warnings.length} conflict warning(s). Moriton policy allows booking to continue.`
+      : 'Appointment request saved once; server-side rules run again before confirmation.');
   });
   $('appointment-find-slots').addEventListener('click', () => run(async () => {
     const service = $('appointment-service').value;
@@ -1011,20 +1226,23 @@ function initialize() {
     const startDate = dateValue ? dateValue.slice(0, 10) : new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     const query = new URLSearchParams({ service_code: service, start_date: startDate, days: '7', step_minutes: '15' });
     const horse = $('appointment-form').elements.horse_id.value; if (horse) query.set('horse_id', horse);
-    $('appointment-slot-status').textContent = 'Checking branch hours, shift, qualification, resource and conflict rules…';
+    $('appointment-slot-status').textContent = 'Checking branch hours, shifts, qualifications and resources; conflicts will be shown as warnings…';
     const result = await client.request('/api/v1/appointment-availability?' + query);
     table('appointment-slot-records', ['Slot (Mongolia time)', 'Eligible veterinarians', 'Available resources', 'Action'], result.items.map((slot) => {
       const use = button('Use this slot', () => {
         $('appointment-form').elements.starts_at.value = slot.starts_at.slice(0, 16);
         $('appointment-form').elements.ends_at.value = slot.ends_at.slice(0, 16);
-        $('appointment-practitioner').value = slot.practitioners[0]?.id || '';
-        if (slot.resources.length && $('appointment-resource').value === '') $('appointment-resource').value = slot.resources[0].id;
-        $('appointment-slot-status').textContent = `Selected ${slot.starts_at} to ${slot.ends_at}. The booking is still requested until confirmed.`;
+        const practitioner = slot.practitioners.find((row) => !row.conflict_warnings?.length) || slot.practitioners[0];
+        const resource = slot.resources.find((row) => !row.conflict_warnings?.length) || slot.resources[0];
+        $('appointment-practitioner').value = practitioner?.id || '';
+        if (resource && $('appointment-resource').value === '') $('appointment-resource').value = resource.id;
+        const warnings = (practitioner?.conflict_warnings || []).length + (resource?.conflict_warnings || []).length;
+        $('appointment-slot-status').textContent = `Selected ${slot.starts_at} to ${slot.ends_at}. ${warnings ? `${warnings} conflict warning(s); booking remains allowed.` : 'No conflict warning.'} The booking is still requested until confirmed.`;
       });
-      return [`${slot.starts_at} – ${slot.ends_at}`, slot.practitioners.map((row) => `${row.display_name} (${row.appointments_that_day} bookings)`).join(', '), slot.resources.map((row) => `${row.name} · ${row.resource_type}`).join(', ') || 'No resource required', use];
+      return [`${slot.starts_at} – ${slot.ends_at}${slot.has_conflict_warnings ? ' · warning' : ''}`, slot.practitioners.map((row) => `${row.display_name} (${row.appointments_that_day} bookings)${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', '), slot.resources.map((row) => `${row.name} · ${row.resource_type}${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', ') || 'No resource required', use];
     }));
     $('appointment-slot-status').textContent = result.items.length
-      ? `${result.items.length} valid slots found. Times are ${result.timezone}; ${result.duration_minutes}-minute bookings including configured buffers.`
+      ? `${result.items.length} eligible slots found. Times are ${result.timezone}; ${result.duration_minutes}-minute bookings including configured buffers. Conflict warnings do not block booking.`
       : (result.message || 'No valid slots found in this date range.');
   }));
   $('call-intake-form').addEventListener('submit', (event) => {

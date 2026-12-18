@@ -59,7 +59,7 @@ class Migration(migrations.Migration):
             ],
         ),
         migrations.AddConstraint("inpatientepisode", models.UniqueConstraint(condition=models.Q(status="ACTIVE"), fields=("organization_id", "branch_id", "horse"), name="inpatient_active_horse_unique")),
-        migrations.AddIndex("inpatientepisode", models.Index(fields=["organization_id", "branch_id", "status", "admitted_at"], name="registry_inpa_organi_3b2f8c_idx")),
+        migrations.AddIndex("inpatientepisode", models.Index(fields=["organization_id", "branch_id", "status", "admitted_at"], name="inpa_ep_scope_status")),
         migrations.CreateModel(
             name="InpatientAssessment",
             fields=[
@@ -80,7 +80,7 @@ class Migration(migrations.Migration):
                 ("episode", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="assessments", to="registry.inpatientepisode")),
             ],
         ),
-        migrations.AddIndex("inpatientassessment", models.Index(fields=["organization_id", "branch_id", "episode", "assessed_at"], name="registry_inpa_organi_b7233f_idx")),
+        migrations.AddIndex("inpatientassessment", models.Index(fields=["organization_id", "branch_id", "episode", "assessed_at"], name="inpa_assess_scope_ep_date")),
         migrations.CreateModel(
             name="InpatientPriorityReview",
             fields=[
@@ -98,7 +98,7 @@ class Migration(migrations.Migration):
                 ("assessment", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="reviews", to="registry.inpatientassessment")),
             ],
         ),
-        migrations.AddIndex("inpatientpriorityreview", models.Index(fields=["organization_id", "branch_id", "assessment", "reviewed_at"], name="registry_inpa_organi_58b1d7_idx")),
+        migrations.AddIndex("inpatientpriorityreview", models.Index(fields=["organization_id", "branch_id", "assessment", "reviewed_at"], name="inpa_review_scope_assess")),
         migrations.AddField("appointment", "conflict_warnings", models.JSONField(blank=True, default=list)),
         migrations.RunPython(enable_scope, disable_scope),
     ]

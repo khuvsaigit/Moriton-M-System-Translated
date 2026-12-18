@@ -220,7 +220,7 @@ class InpatientEpisode(ScopedRecord):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["organization_id", "branch_id", "horse"],
             condition=models.Q(status="ACTIVE"), name="inpatient_active_horse_unique")]
-        indexes = [models.Index(fields=["organization_id", "branch_id", "status", "admitted_at"], name="registry_inpa_organi_3b2f8c_idx")]
+        indexes = [models.Index(fields=["organization_id", "branch_id", "status", "admitted_at"], name="inpa_ep_scope_status")]
 
 
 class InpatientAssessment(ScopedRecord):
@@ -241,7 +241,7 @@ class InpatientAssessment(ScopedRecord):
     rule_version = models.CharField(max_length=32, default="moriton-priority-v1")
 
     class Meta:
-        indexes = [models.Index(fields=["organization_id", "branch_id", "episode", "assessed_at"], name="registry_inpa_organi_b7233f_idx")]
+        indexes = [models.Index(fields=["organization_id", "branch_id", "episode", "assessed_at"], name="inpa_assess_scope_ep_date")]
 
 
 class InpatientPriorityReview(ScopedRecord):
@@ -253,7 +253,7 @@ class InpatientPriorityReview(ScopedRecord):
     reviewed_by = models.UUIDField()
 
     class Meta:
-        indexes = [models.Index(fields=["organization_id", "branch_id", "assessment", "reviewed_at"], name="registry_inpa_organi_58b1d7_idx")]
+        indexes = [models.Index(fields=["organization_id", "branch_id", "assessment", "reviewed_at"], name="inpa_review_scope_assess")]
 
 
 class InpatientPriorityList(ScopedRecord):
@@ -280,7 +280,7 @@ class InpatientPriorityList(ScopedRecord):
         constraints = [models.UniqueConstraint(fields=["organization_id", "branch_id", "service_date", "revision"],
             name="inpatient_priority_list_revision_unique")]
         indexes = [models.Index(fields=["organization_id", "branch_id", "service_date", "revision"],
-            name="registry_inpa_organi_0c9e21_idx")]
+            name="inpa_list_scope_date_rev")]
 
 
 class VisitAssignment(models.Model):

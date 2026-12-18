@@ -57,6 +57,6 @@ class Migration(migrations.Migration):
             ],
         ),
         migrations.AddConstraint("inpatientprioritylist", models.UniqueConstraint(fields=("organization_id", "branch_id", "service_date", "revision"), name="inpatient_priority_list_revision_unique")),
-        migrations.AddIndex("inpatientprioritylist", models.Index(fields=["organization_id", "branch_id", "service_date", "revision"], name="registry_inpa_organi_0c9e21_idx")),
+        migrations.AddIndex("inpatientprioritylist", models.Index(fields=["organization_id", "branch_id", "service_date", "revision"], name="inpa_list_scope_date_rev")),
         migrations.RunPython(enable_scope, disable_scope),
     ]

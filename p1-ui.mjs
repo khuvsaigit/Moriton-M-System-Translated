@@ -228,10 +228,10 @@ function initialize() {
     b.addEventListener('click', () => run(async () => { b.disabled = true; try { await action(); } finally { b.disabled = false; } }));
     return b;
   }
-  function options(select, rows, label) {
+  function options(select, rows, label, value = (row) => row.id) {
     const prior = select.value; select.replaceChildren(new Option('Select a record', ''));
-    rows.forEach((row) => select.add(new Option(label(row), row.id)));
-    if (rows.some((row) => row.id === prior)) select.value = prior;
+    rows.forEach((row) => select.add(new Option(label(row), value(row))));
+    if (rows.some((row) => value(row) === prior)) select.value = prior;
   }
   function configureMenus() {
     for (const id of ['p1-nav-heading', 'p1-nav-list', 'p1-drawer-heading', 'p1-drawer-list', 'p1-mobile-nav']) $(id).hidden = true;
@@ -366,7 +366,7 @@ function initialize() {
       const config = await client.request('/api/v1/appointment-configuration');
       branchTimezone = config.timezone || 'Asia/Ulaanbaatar';
       $('branch-form').elements.timezone_name.value = branchTimezone;
-      options($('appointment-service'), config.services.filter((row) => row.active), (row) => `${row.display_name} · ${row.duration_minutes + row.preparation_minutes + row.recovery_minutes} min`);
+      options($('appointment-service'), config.services.filter((row) => row.active), (row) => `${row.display_name} · ${row.duration_minutes + row.preparation_minutes + row.recovery_minutes} min`, (row) => row.code);
       const configRows = [];
       config.services.forEach((row) => {
         const actions = element('div'); actions.className = 'actions';

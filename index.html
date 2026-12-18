@@ -1660,7 +1660,7 @@
         <div class="ph"><div class="ph-l"><div class="ph-title">Appointments and roster</div>
           <div class="ph-sub">Review the schedule, appointment state, practitioner qualifications and recorded shifts.</div></div></div>
         <div class="card wb-warning"><div class="ch">Prototype behavior</div>
-          <p>Read windows are limited to 31 days. Local rescheduling requires a reason and returns the appointment to Requested for fresh confirmation. Client booking, qualification and workload rules remain pending.</p></div>
+          <p>Read windows are limited to 31 days. Service duration, branch hours, shifts, configured qualifications and required resources are checked by the server. Conflicts are shown as warnings and do not block booking. Local rescheduling requires a reason and returns the appointment to Requested for fresh confirmation; Calendly synchronization is not configured.</p></div>
         <div id="schedule-status" class="p1-api-status" role="status" aria-live="polite"></div>
         <div class="card"><div class="ch">Schedule window</div>
           <form id="window-form" class="fg r2 wb-form"><div class="fld"><label>Window start</label><input class="inp" id="window-start" type="datetime-local" required></div>

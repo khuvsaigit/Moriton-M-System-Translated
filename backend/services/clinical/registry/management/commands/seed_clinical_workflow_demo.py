@@ -14,6 +14,7 @@ from registry.models import (
     InpatientAssessment, InpatientEpisode, InpatientPriorityReview, Practitioner,
     PractitionerQualification, PractitionerShift, ScheduleResource,
 )
+from registry.scheduling import booking_conflict_warnings
 from registry.security import scoped_atomic
 
 
@@ -97,18 +98,25 @@ class Command(BaseCommand):
                     defaults={"created_by": actor_id, "breed": "Synthetic QA record", "age_precision": "unknown"})
 
             local_slot = datetime.combine(start_day, time(10), zone)
-            slot_start, slot_end = local_slot.astimezone(now.tzinfo), (local_slot + timedelta(minutes=20)).astimezone(now.tzinfo)
-            appt, _ = Appointment.objects.get_or_create(organization_id=organization_id, branch_id=branch_id,
+            slot_start, slot_end = local_slot.astimezone(now.tzinfo), (local_slot + timedelta(minutes=30)).astimezone(now.tzinfo)
+            appt, _ = Appointment.objects.update_or_create(organization_id=organization_id, branch_id=branch_id,
                 request_key="QA-DEMO-CONFLICT-1", defaults={"created_by": actor_id, "horse": horses["APPT"],
                     "practitioner": practitioners["GENERAL"], "starts_at": slot_start, "ends_at": slot_end,
-                    "status": Appointment.Status.CONFIRMED, "service_code": "QA_GENERAL_EXAM", "reason": "Synthetic conflict fixture"})
+                    "status": Appointment.Status.CONFIRMED, "service_code": "QA_GENERAL_EXAM", "reason": "Synthetic conflict fixture",
+                    "conflict_warnings": []})
             second_horse = Horse.objects.get_or_create(organization_id=organization_id, branch_id=branch_id,
                 name="QA Appointment Horse 2", tamga="QA-APPT-2", defaults={"created_by": actor_id, "breed": "Synthetic QA record"})[0]
-            Appointment.objects.get_or_create(organization_id=organization_id, branch_id=branch_id,
+            second_appt, _ = Appointment.objects.update_or_create(organization_id=organization_id, branch_id=branch_id,
                 request_key="QA-DEMO-CONFLICT-2", defaults={"created_by": actor_id, "horse": second_horse,
                     "practitioner": practitioners["GENERAL"], "starts_at": slot_start + timedelta(minutes=5),
                     "ends_at": slot_end + timedelta(minutes=5), "status": Appointment.Status.CONFIRMED,
-                    "service_code": "QA_GENERAL_EXAM", "reason": "Synthetic overlapping appointment"})
+                    "service_code": "QA_GENERAL_EXAM", "reason": "Synthetic overlapping appointment", "conflict_warnings": []})
+            for fixture in (appt, second_appt):
+                fixture.conflict_warnings = booking_conflict_warnings(organization_id=organization_id,
+                    branch_id=branch_id, horse_id=fixture.horse_id, starts_at=fixture.starts_at,
+                    ends_at=fixture.ends_at, practitioner_id=fixture.practitioner_id, resource_id=fixture.resource_id,
+                    exclude_id=fixture.id)
+                fixture.save(update_fields=["conflict_warnings", "updated_at"])
 
             assessment_date = local_today
             scenario_rules = {

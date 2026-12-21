@@ -1334,12 +1334,15 @@ function initialize() {
         if (resource && $('appointment-resource').value === '') $('appointment-resource').value = resource.id;
         const warnings = (practitioner?.conflict_warnings || []).length + (resource?.conflict_warnings || []).length;
         $('appointment-slot-status').textContent = `Selected ${slot.starts_at} to ${slot.ends_at}. ${warnings ? `${warnings} conflict warning(s); booking remains allowed.` : 'No conflict warning.'} The booking is still requested until confirmed.`;
+        $('appointment-slot-panel').open = false;
       });
       return [`${slot.starts_at} – ${slot.ends_at}${slot.has_conflict_warnings ? ' · warning' : ''}`, slot.practitioners.map((row) => `${row.display_name} (${row.appointments_that_day} bookings)${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', '), slot.resources.map((row) => `${row.name} · ${row.resource_type}${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', ') || 'No resource required', use];
     }));
     $('appointment-slot-status').textContent = result.items.length
       ? `${result.items.length} eligible slots found. Times are ${result.timezone}; ${result.duration_minutes}-minute bookings including configured buffers. Current hard overlaps are excluded and rechecked when you request or confirm the booking.`
       : (result.message || 'No valid slots found in this date range.');
+    $('appointment-slot-toggle').textContent = `Available slots (${result.items.length})`;
+    $('appointment-slot-panel').open = result.items.length > 0;
   }));
   $('call-intake-form').addEventListener('submit', (event) => {
     event.preventDefault();

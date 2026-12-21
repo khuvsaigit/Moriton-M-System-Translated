@@ -1704,7 +1704,10 @@
               <div class="fld"><label>Supporting staff (active practitioners)</label><select class="inp" name="supporting_staff_ids" id="appointment-supporting-staff" multiple></select></div>
               <div class="wb-form-actions"><button class="btn" id="appointment-find-slots" type="button">Find valid slots</button></div>
               <div id="appointment-slot-status" class="p1-api-status" role="status" aria-live="polite"></div>
-              <div id="appointment-slot-records" class="wb-table-wrap"></div>
+              <details id="appointment-slot-panel" class="appointment-slot-panel">
+                <summary id="appointment-slot-toggle">Available slots</summary>
+                <div id="appointment-slot-records" class="wb-table-wrap"></div>
+              </details>
               <div class="wb-form-actions"><button class="btn btn-p" type="submit">Request appointment</button></div></form>
           </div>
         </div>

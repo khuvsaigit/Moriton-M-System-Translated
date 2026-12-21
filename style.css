@@ -1619,6 +1619,15 @@ tbody tr:hover { background: #fafbfd; }
   box-shadow:-6px 0 10px rgba(0,0,0,.07);
 }
 #lead-records thead th:last-child { z-index:3; }
+#lead-timeline.scroll table { width:1590px; min-width:1590px; table-layout:fixed; }
+#lead-timeline th, #lead-timeline td { white-space:normal; vertical-align:top; overflow-wrap:anywhere; }
+#lead-timeline th:nth-child(1), #lead-timeline td:nth-child(1) { width:245px; }
+#lead-timeline th:nth-child(2), #lead-timeline td:nth-child(2) { width:170px; }
+#lead-timeline th:nth-child(3), #lead-timeline td:nth-child(3) { width:245px; }
+#lead-timeline th:nth-child(4), #lead-timeline td:nth-child(4) { width:130px; }
+#lead-timeline th:nth-child(5), #lead-timeline td:nth-child(5) { width:180px; }
+#lead-timeline th:nth-child(6), #lead-timeline td:nth-child(6) { width:340px; }
+#lead-timeline th:nth-child(7), #lead-timeline td:nth-child(7) { width:280px; }
 #reception-intake-records.scroll table { min-width:1120px; }
 #reception-intake-records th, #reception-intake-records td { white-space:normal; vertical-align:middle; overflow-wrap:anywhere; }
 #reception-intake-records th:last-child, #reception-intake-records td:last-child { width:250px; }

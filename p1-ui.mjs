@@ -1209,6 +1209,12 @@ function initialize() {
     $('p1-identity').textContent = `${uatAuth ? 'UAT identity' : 'Local actor'} ${session.actor_id} · branch ${session.branch_id} · expires ${session.expires_at}`;
     $('p1-api-state').textContent = 'Connected · server permissions';
     $('p1-logout').disabled = false; $('p1-connect').disabled = true; configureMenus();
+    if (uatAuth && typeof window.nav === 'function') {
+      const landingPage = can('lead.read') || can('lead.create') || can('reception.read') ? 'leads'
+        : can('visit.read') ? 'waiting'
+          : can('registry.read') || can('registry.create') ? 'register' : 'dashboard';
+      window.nav(landingPage);
+    }
     await loadBranch(); window.p1OriginalRegistrationReady?.();
     if (can('appointment.read') || can('appointment.request') || can('roster.read') || can('roster.manage')) await loadSchedule();
     if (can('lead.read') || can('lead.create') || can('lead.update') || can('lead.assign') || can('lead.activity.create') || can('reception.read') || can('reception.create') || can('intake.operator.create') || can('call24.intake.create')) await loadLeadManagement();
@@ -1217,7 +1223,6 @@ function initialize() {
     if (can('inpatient.read')) await loadInpatientPriority();
     if (document.querySelector('.page.active')?.id === 'page-pharmacy') await loadP1Pharmacy();
     if (uatAuth) {
-      if (typeof window.nav === 'function') window.nav(can('lead.read') || can('lead.create') || can('reception.read') ? 'leads' : can('visit.read') ? 'waiting' : can('registry.read') || can('registry.create') ? 'register' : 'dashboard');
       loadUserProfile().catch((error) => { $('profile-status').textContent = error.message; });
     }
   }

@@ -20,8 +20,8 @@ from rest_framework.views import APIView
 
 from .errors import api_error
 from .models import (
-    Appointment, BranchProfile, ClinicalNote, Contact, Horse, HorseIdentifier, Lead, PhysicalMedicationIssue,
-    Practitioner, Prescription, PrescriptionLine, ReceptionTask, ScheduleResource, ServiceMembership, Visit,
+    Appointment, AuditEvent, BranchProfile, ClinicalNote, Contact, Horse, HorseIdentifier, Lead, LeadActivity, PhysicalMedicationIssue,
+    Practitioner, Prescription, PrescriptionLine, ReceptionTask, ReceptionTaskHistory, ScheduleResource, ServiceMembership, Visit,
 )
 from .pharmacy import (
     create_charge_source, create_draft_prescription, record_administration,
@@ -98,15 +98,19 @@ def _task_json(task: ReceptionTask) -> dict:
     unique_suffix = digest[:3]
     phone_suffix = phone_digits[-5:].zfill(5)
     readable_intake_id = f"I{submitted_date}-{unique_suffix}{phone_suffix}"
+    assigned_name = ServiceMembership.objects.filter(organization_id=task.organization_id,
+        branch_id=task.branch_id, actor_id=task.assigned_to, active=True).exclude(display_name="").values_list("display_name", flat=True).first() if task.assigned_to else None
     return {"id": str(task.id), "intake_id": readable_intake_id,
             "branch_id": str(task.branch_id),
             "source": task.source, "source_request_id": task.source_request_id,
             "status": task.status, "customer_name": task.customer_name, "phone": task.phone,
             "summary": task.summary, "intake_details": task.intake_details,
             "identity_status": task.identity_status,
+            "review_label": str((task.intake_details or {}).get("review_label", "unreviewed")),
             "source_aggregate_version": task.source_aggregate_version,
             "created_at": task.created_at.isoformat(), "created_by": str(task.created_by),
             "assigned_to": str(task.assigned_to) if task.assigned_to else None,
+            "assigned_to_name": assigned_name,
             "horse_id": str(task.linked_horse_id) if task.linked_horse_id else None,
             "lead_id": str(task.lead_id) if task.lead_id else None,
             "visit_id": str(task.visit_id) if task.visit_id else None,
@@ -289,11 +293,22 @@ class ChargeSourceCreateView(APIView):
 
 
 def _appointment_json(appointment: Appointment) -> dict:
-    return {"id": str(appointment.id), "horse_id": str(appointment.horse_id),
+    practitioner_name = Practitioner.objects.filter(pk=appointment.practitioner_id,
+        organization_id=appointment.organization_id, branch_id=appointment.branch_id).values_list("display_name", flat=True).first() if appointment.practitioner_id else None
+    support_names = {str(row.id): row.display_name for row in Practitioner.objects.filter(
+        organization_id=appointment.organization_id, branch_id=appointment.branch_id,
+        id__in=[_uuid(value, "supporting_staff_ids") for value in (appointment.supporting_staff_ids or [])])}
+    follow_up_owner_name = ServiceMembership.objects.filter(organization_id=appointment.organization_id,
+        branch_id=appointment.branch_id, actor_id=appointment.follow_up_owner, active=True).exclude(
+            display_name="").values_list("display_name", flat=True).first() if appointment.follow_up_owner else None
+    return {"id": str(appointment.id),
+            "reference_number": f"APT-{appointment.id.hex[:12].upper()}",
+            "horse_id": str(appointment.horse_id),
             "lead_id": str(appointment.lead_id) if appointment.lead_id else None,
             "visit_id": str(appointment.visit_id) if appointment.visit_id else None,
             "status": appointment.status, "starts_at": appointment.starts_at.isoformat(),
             "practitioner_id": str(appointment.practitioner_id) if appointment.practitioner_id else None,
+            "practitioner_name": practitioner_name,
             "resource_id": str(appointment.resource_id) if appointment.resource_id else None,
             "ends_at": appointment.ends_at.isoformat(),
             "confirmed_at": appointment.confirmed_at.isoformat() if appointment.confirmed_at else None,
@@ -302,13 +317,22 @@ def _appointment_json(appointment: Appointment) -> dict:
             "arrival_recorded_by": str(appointment.arrival_recorded_by) if appointment.arrival_recorded_by else None,
             "care_setting": appointment.care_setting, "arrival_type": appointment.arrival_type,
             "service_code": appointment.service_code, "reason": appointment.reason,
+            "service_codes": appointment.service_codes or [appointment.service_code],
             "urgency": appointment.urgency, "appointment_contact": appointment.appointment_contact,
+            "owner_name": appointment.owner_name, "presenter_name": appointment.presenter_name,
+            "referring_vet": appointment.referring_vet,
+            "preparation_instructions": appointment.preparation_instructions,
+            "supporting_staff_ids": appointment.supporting_staff_ids or [],
+            "supporting_staff_names": [support_names[key] for key in appointment.supporting_staff_ids or [] if key in support_names],
             "notes": appointment.notes, "cancellation_reason": appointment.cancellation_reason,
+            "cancellation_requester": appointment.cancellation_requester,
+            "cancellation_outcome": appointment.cancellation_outcome,
             "no_show_at": appointment.no_show_at.isoformat() if appointment.no_show_at else None,
             "completion_disposition": appointment.completion_disposition,
             "completion_notes": appointment.completion_notes,
             "follow_up_due_at": appointment.follow_up_due_at.isoformat() if appointment.follow_up_due_at else None,
             "follow_up_owner": str(appointment.follow_up_owner) if appointment.follow_up_owner else None,
+            "follow_up_owner_name": follow_up_owner_name,
             "assignment_pending": appointment.assignment_pending,
             "assignment_reason": appointment.assignment_reason,
             "assignment_approved_by": str(appointment.assignment_approved_by) if appointment.assignment_approved_by else None,
@@ -364,6 +388,8 @@ class AppointmentActionView(APIView):
                 if action == "reschedule":
                     appointment = reschedule_appointment(**args, **read_window(request.data))
                 else:
+                    args["requester"] = str(request.data.get("requester", "")).strip()[:200]
+                    args["outcome"] = str(request.data.get("outcome", "CANCELLED"))
                     appointment = cancel_appointment(**args)
             except (Appointment.DoesNotExist, Practitioner.DoesNotExist, ScheduleResource.DoesNotExist) as exc:
                 raise NotFound("Appointment or active resource not found in this branch.") from exc
@@ -414,9 +440,37 @@ class AppointmentActionView(APIView):
             except ValueError as exc:
                 return api_error(request, code="appointment_conflict", message=str(exc), status_code=409)
             return Response(_appointment_json(appointment))
+        if action == "follow_up_complete":
+            scope = _scope(request, "appointment.complete")
+            reason = str(request.data.get("reason", "")).strip()
+            if not reason or len(reason) > 1000:
+                raise ValidationError({"reason": "Enter a completion reason up to 1000 characters."})
+            with scoped_atomic(scope.organization_id, scope.branch_id):
+                appointment = Appointment.objects.select_for_update().filter(pk=appointment_id,
+                    organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+                if appointment is None:
+                    raise NotFound("Appointment not found.")
+                if appointment.version != _version(request.data):
+                    return api_error(request, code="version_conflict", message="Appointment changed; refresh and retry.", status_code=409)
+                if appointment.status != Appointment.Status.COMPLETED or not appointment.follow_up_due_at:
+                    raise ValidationError({"appointment": "This appointment has no open follow-up."})
+                before = appointment.follow_up_due_at.isoformat()
+                appointment.follow_up_due_at = None
+                appointment.follow_up_owner = None
+                appointment.version += 1
+                appointment.save(update_fields=["follow_up_due_at", "follow_up_owner", "version", "updated_at"])
+                if appointment.lead_id:
+                    LeadActivity.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                        lead_id=appointment.lead_id, actor_id=scope.actor_id, kind="follow_up_completed",
+                        details={"appointment_id": str(appointment.id), "due_at": before, "reason": reason})
+                AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                    actor_id=scope.actor_id, action="appointment.follow_up_completed", aggregate_type="appointment",
+                    aggregate_id=appointment.id, aggregate_version=appointment.version, correlation_id=appointment.id,
+                    details={"due_at": before, "reason": reason})
+            return Response(_appointment_json(appointment))
         configured = self.actions.get(action)
         if configured is None:
-            raise ValidationError({"action": ["Use confirm or arrive; cancel/reschedule are local prototypes only."]})
+            raise ValidationError({"action": ["Choose a supported appointment lifecycle action."]})
         permission, transition = configured
         scope = _scope(request, permission)
         try:
@@ -454,9 +508,21 @@ class AppointmentRequestView(APIView):
         if starts_at.utcoffset() is None or ends_at.utcoffset() is None:
             raise ValidationError({"starts_at": ["Timestamp must include a timezone offset."],
                                    "ends_at": ["Timestamp must include a timezone offset."]})
+        service_codes = request.data.get("service_codes")
+        if service_codes is None:
+            service_codes = [str(request.data.get("service_code", "")).strip()]
+        if not isinstance(service_codes, list) or not 1 <= len(service_codes) <= 8 or any(not isinstance(item, str) or not item.strip() for item in service_codes):
+            raise ValidationError({"service_codes": "Choose between one and eight service codes."})
+        service_codes = list(dict.fromkeys(item.strip()[:80] for item in service_codes))
+        supporting_staff = request.data.get("supporting_staff_ids", [])
+        if not isinstance(supporting_staff, list) or len(supporting_staff) > 10:
+            raise ValidationError({"supporting_staff_ids": "Choose at most ten supporting staff members."})
+        supporting_staff_ids = [_uuid(item, "supporting_staff_ids") for item in supporting_staff]
         payload = {key: request.data.get(key) for key in (
             "horse_id", "lead_id", "practitioner_id", "resource_id", "starts_at", "ends_at",
-            "care_setting", "arrival_type", "service_code", "reason", "urgency", "appointment_contact", "notes")}
+            "care_setting", "arrival_type", "service_code", "service_codes", "reason", "urgency", "appointment_contact", "notes",
+            "owner_name", "presenter_name", "referring_vet", "preparation_instructions", "supporting_staff_ids")}
+        payload["service_codes"] = service_codes
         fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
         with scoped_atomic(scope.organization_id, scope.branch_id):
             existing = Appointment.objects.filter(organization_id=scope.organization_id,
@@ -476,11 +542,16 @@ class AppointmentRequestView(APIView):
                 lead_id=_uuid(request.data["lead_id"], "lead_id") if request.data.get("lead_id") else None,
                 care_setting=str(request.data.get("care_setting", "CLINIC_OUTPATIENT"))[:32],
                 arrival_type=str(request.data.get("arrival_type", "SCHEDULED"))[:24],
-                service_code=str(request.data.get("service_code", ""))[:80],
+                service_code=service_codes[0], service_codes=service_codes,
                 reason=str(request.data.get("reason", ""))[:4000],
                 urgency=str(request.data.get("urgency", "ROUTINE"))[:24],
                 appointment_contact=str(request.data.get("appointment_contact", ""))[:200],
                 notes=str(request.data.get("notes", ""))[:4000],
+                owner_name=str(request.data.get("owner_name", ""))[:200],
+                presenter_name=str(request.data.get("presenter_name", ""))[:200],
+                referring_vet=str(request.data.get("referring_vet", ""))[:200],
+                preparation_instructions=str(request.data.get("preparation_instructions", ""))[:4000],
+                supporting_staff_ids=supporting_staff_ids,
                 request_key=request_key, request_fingerprint=fingerprint,
             )
         except IntegrityError:
@@ -631,15 +702,17 @@ class ReceptionTaskListCreateView(APIView):
         if not isinstance(intake_details, dict):
             raise ValidationError({"intake_details": "Provide an object of supported optional call details."})
         allowed_details = {"branch_hint", "caller_address", "province", "district", "preferred_branch_id", "preferred_at_local", "requested_service",
-                           "horse_reference", "call_occurred_at_local"}
+                           "horse_reference", "microchip", "call_occurred_at_local"}
         if set(intake_details) - allowed_details:
             raise ValidationError({"intake_details": "Unsupported call detail fields were supplied."})
         cleaned_details = {}
         limits = {"branch_hint": 120, "caller_address": 240, "province": 120, "district": 120,
-                  "requested_service": 160, "horse_reference": 240,
+                  "requested_service": 160, "horse_reference": 240, "microchip": 80,
                   "preferred_at_local": 40, "call_occurred_at_local": 40}
         for key, limit in limits.items():
             value = str(intake_details.get(key, "")).strip()
+            if key == "microchip":
+                value = re.sub(r"[^A-Z0-9]", "", value.upper())
             if len(value) > limit:
                 raise ValidationError({f"intake_details.{key}": f"Maximum length is {limit}."})
             if value:
@@ -757,6 +830,22 @@ class ReceptionTaskMatchesView(APIView):
                     result = [{"id": str(row.id), "name": row.name, "tamga": row.tamga,
                         "match_reason": "possible_name_match"} for row in horses.filter(name__icontains=horse_ref).order_by("name", "id")[:10]]
                 matches["horses"] = result
+            microchip = re.sub(r"[^A-Z0-9]", "", str(details.get("microchip", "")).upper())
+            if microchip and "registry.read" in scope.permissions:
+                horses = Horse.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, merged_into__isnull=True)
+                identifier_ids = []
+                identifiers = HorseIdentifier.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, identifier_type__iexact="microchip")
+                for horse_identifier_id, value in identifiers.values_list("horse_id", "value").iterator(chunk_size=500):
+                    if re.sub(r"[^A-Z0-9]", "", str(value or "").upper()) == microchip:
+                        identifier_ids.append(horse_identifier_id)
+                        if len(identifier_ids) == 10:
+                            break
+                by_chip = [{"id": str(row.id), "name": row.name, "tamga": row.tamga,
+                    "match_reason": "exact_microchip"} for row in horses.filter(id__in=identifier_ids)]
+                known = {row["id"] for row in matches["horses"]}
+                matches["horses"].extend(row for row in by_chip if row["id"] not in known)
             if "lead.read" in scope.permissions:
                 lead_filter = Q()
                 if task.phone.strip(): lead_filter |= Q(phone=task.phone.strip())
@@ -797,15 +886,78 @@ class ReceptionTaskMatchesView(APIView):
 
 
 class ReceptionTaskActionView(APIView):
-    ACTION_PERMISSIONS = {"assign": "reception.assign", "link": "reception.link", "resolve": "reception.resolve"}
+    ACTION_PERMISSIONS = {"assign": "reception.assign", "link": "reception.link", "resolve": "reception.resolve", "classify": "reception.resolve", "resolve_enquiry": "reception.resolve"}
 
     def post(self, request, task_id):
         data = request.data
         action = str(data.get("action", ""))
         permission = self.ACTION_PERMISSIONS.get(action)
         if permission is None:
-            raise ValidationError({"action": ["Action must be assign, link, or resolve."]})
+            raise ValidationError({"action": ["Action must be assign, link, resolve, or classify."]})
         scope = _scope(request, permission)
+        if action == "classify":
+            label = str(data.get("label", "")).strip().lower()
+            allowed_labels = {"possible_repeat", "correction", "cancellation", "general_enquiry", "unrelated"}
+            reason = str(data.get("reason", "")).strip()
+            if label not in allowed_labels:
+                raise ValidationError({"label": "Choose a supported intake review label."})
+            if not reason or len(reason) > 1000:
+                raise ValidationError({"reason": "Enter a review reason up to 1000 characters."})
+            with scoped_atomic(scope.organization_id, scope.branch_id):
+                task = ReceptionTask.objects.select_for_update().filter(pk=task_id,
+                    organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+                if task is None:
+                    raise NotFound("Reception task not found.")
+                expected_version = _version(data)
+                if task.version != expected_version:
+                    return api_error(request, code="version_conflict", message="Intake changed; refresh and retry.", status_code=409)
+                details = dict(task.intake_details or {})
+                old_label = details.get("review_label", "unreviewed")
+                details["review_label"] = label
+                task.intake_details = details
+                task.version += 1
+                task.save(update_fields=["intake_details", "version", "updated_at"])
+                ReceptionTaskHistory.objects.create(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, task=task, actor_id=scope.actor_id, action="classify",
+                    details={"from_label": old_label, "to_label": label, "reason": reason})
+                AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                    actor_id=scope.actor_id, action="reception.classified", aggregate_type="reception_task",
+                    aggregate_id=task.id, aggregate_version=task.version, correlation_id=task.id,
+                    details={"from_label": old_label, "to_label": label, "reason": reason})
+            return Response(_task_json(task))
+        if action == "resolve_enquiry":
+            outcome = str(data.get("outcome", "")).strip().lower()
+            reason = str(data.get("reason", "")).strip()
+            if outcome not in {"general_enquiry", "unrelated"}:
+                raise ValidationError({"outcome": "Choose general_enquiry or unrelated."})
+            if not reason or len(reason) > 1000:
+                raise ValidationError({"reason": "Enter a resolution reason up to 1000 characters."})
+            with scoped_atomic(scope.organization_id, scope.branch_id):
+                task = ReceptionTask.objects.select_for_update().filter(pk=task_id,
+                    organization_id=scope.organization_id, branch_id=scope.branch_id).first()
+                if task is None:
+                    raise NotFound("Reception task not found.")
+                if task.version != _version(data):
+                    return api_error(request, code="version_conflict", message="Intake changed; refresh and retry.", status_code=409)
+                if task.status == ReceptionTask.Status.RESOLVED:
+                    raise ValidationError({"task": "This intake is already resolved."})
+                old_status = task.status
+                details = dict(task.intake_details or {})
+                details.update({"review_label": outcome, "resolution_reason": reason})
+                task.intake_details = details
+                task.status = ReceptionTask.Status.RESOLVED
+                task.resolved_at = timezone.now()
+                task.version += 1
+                task.save(update_fields=["intake_details", "status", "resolved_at", "version", "updated_at"])
+                ReceptionTaskHistory.objects.create(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, task=task, actor_id=scope.actor_id,
+                    action="resolve_enquiry", from_status=old_status, to_status=task.status,
+                    details={"outcome": outcome, "reason": reason})
+                AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
+                    actor_id=scope.actor_id, action="reception.enquiry_resolved", aggregate_type="reception_task",
+                    aggregate_id=task.id, aggregate_version=task.version, correlation_id=task.id,
+                    details={"outcome": outcome, "reason": reason, "from_status": old_status, "to_status": task.status})
+            return Response(_task_json(task))
         assigned_to = _uuid(data.get("assigned_to"), "assigned_to") if action == "assign" else None
         horse_id = _uuid(data.get("horse_id"), "horse_id") if action == "link" else None
         try:

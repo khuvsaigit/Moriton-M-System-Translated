@@ -346,6 +346,7 @@
           </div>
           <div class="fg r3">
             <div class="fld"><label>Horse registration identifier</label><input class="inp" id="r-iabd" placeholder="Enter an existing identifier, if available"></div>
+            <div class="fld"><label>Microchip number (optional)</label><input class="inp" id="r-microchip" maxlength="80" inputmode="text"></div>
             <div class="fld"><label>Markings / sex / teeth</label><input class="inp" id="r-mark" placeholder="Add recorded markings or classification"></div>
             <div class="fld"><label>Date</label><input class="inp" type="date" id="r-date"></div>
           </div>
@@ -378,7 +379,10 @@
             <div class="fld"><label>Possible existing representative contact</label><select class="inp" id="r-api-rep-match"><option value="">No existing contact selected</option></select></div>
             <div class="fld"><label>Payer name (optional)</label><input class="inp" id="r-payer"></div>
             <div class="fld"><label>Payer phone</label><input class="inp" id="r-payer-phone" inputmode="tel"></div>
+            <div class="fld"><label>Trainer name (optional)</label><input class="inp" id="r-trainer"></div>
+            <div class="fld"><label>Trainer phone</label><input class="inp" id="r-trainer-phone" inputmode="tel"></div>
             <div class="fld"><label>Possible existing payer contact</label><select class="inp" id="r-api-payer-match"><option value="">No existing contact selected</option></select></div>
+            <div class="fld"><label>Possible existing trainer contact</label><select class="inp" id="r-api-trainer-match"><option value="">No existing contact selected</option></select></div>
           </div>
         </div>
 
@@ -991,6 +995,7 @@
               <div class="fld"><label>Preferred appointment date/time</label><input class="inp" name="preferred_at_local" type="datetime-local"></div>
               <div class="fld"><label>Requested service</label><input class="inp" name="requested_service" maxlength="160"></div>
               <div class="fld"><label>Horse name or registration number (if known)</label><input class="inp" name="horse_reference" maxlength="240"></div>
+              <div class="fld"><label>Microchip number (if known)</label><input class="inp" name="microchip" maxlength="80" inputmode="text"></div>
               <div class="fld"><label>Call reason / notes</label><textarea class="inp" name="summary" maxlength="4000" rows="3"></textarea></div>
               <div class="fld" id="lead-create-choice-field"><label>Create Lead</label><select class="inp" name="create_lead"><option value="later" selected>Later</option><option value="now">Now</option></select></div>
               <div id="call-intake-validation" class="p1-api-status error" role="alert" hidden></div>
@@ -1660,10 +1665,15 @@
         <div class="ph"><div class="ph-l"><div class="ph-title">Appointments and roster</div>
           <div class="ph-sub">Review the schedule, appointment state, practitioner qualifications and recorded shifts.</div></div></div>
         <div class="card wb-warning"><div class="ch">Prototype behavior</div>
-          <p>Read windows are limited to 31 days. Service duration, branch hours, shifts, configured qualifications and required resources are checked by the server. Conflicts are shown as warnings and do not block booking. Local rescheduling requires a reason and returns the appointment to Requested for fresh confirmation; Calendly synchronization is not configured.</p></div>
+          <p>Read windows are limited to 31 days. Service duration, branch hours, shifts, configured qualifications and required resources are checked by the server. Overlapping horse, veterinarian and room/equipment bookings are blocked. Rescheduling requires a reason and returns that appointment to Requested for fresh confirmation; Calendly synchronization is not configured.</p></div>
         <div id="schedule-status" class="p1-api-status" role="status" aria-live="polite"></div>
         <div class="card"><div class="ch">Schedule window</div>
-          <form id="window-form" class="fg r2 wb-form"><div class="fld"><label>Window start</label><input class="inp" id="window-start" type="datetime-local" required></div>
+          <form id="window-form" class="fg r2 wb-form"><div class="fld"><label>Calendar view</label><select class="inp" id="calendar-view"><option value="custom">Custom window</option><option value="day">Day</option><option value="week">Week</option><option value="month">Month</option></select></div>
+            <div class="fld"><label>Filter by appointment status</label><select class="inp" id="appointment-status-filter"><option value="">All statuses</option><option>REQUESTED</option><option>CONFIRMED</option><option>ARRIVED</option><option>IN_PROGRESS</option><option>COMPLETED</option><option>NO_SHOW</option><option>CANCELLED</option></select></div>
+            <div class="fld"><label>Filter by service</label><select class="inp" id="appointment-service-filter"><option value="">All services</option></select></div>
+            <div class="fld"><label>Filter by veterinarian</label><select class="inp" id="appointment-practitioner-filter"><option value="">All veterinarians</option></select></div>
+            <div class="fld"><label>Filter by resource</label><select class="inp" id="appointment-resource-filter"><option value="">All resources</option></select></div>
+            <div class="fld"><label>Window start</label><input class="inp" id="window-start" type="datetime-local" required></div>
             <div class="fld"><label>Window end</label><input class="inp" id="window-end" type="datetime-local" required></div>
             <div class="wb-form-actions"><button class="btn btn-p" type="submit">Refresh schedule</button></div></form>
         </div>
@@ -1678,15 +1688,20 @@
               <div class="fld"><label>Lead (optional)</label><select class="inp" name="lead_id" id="appointment-lead"><option value="">No linked lead</option></select></div>
               <div class="fld"><label>Care setting</label><select class="inp" name="care_setting"><option value="CLINIC_OUTPATIENT">Clinic outpatient</option><option value="FIELD_VISIT">Field visit</option><option value="EXPECTED_INPATIENT">Expected inpatient admission</option></select></div>
               <div class="fld"><label>Arrival type</label><select class="inp" name="arrival_type"><option value="SCHEDULED">Scheduled</option><option value="WALK_IN">Walk-in</option><option value="EMERGENCY">Emergency</option></select></div>
-              <div class="fld"><label>Service</label><select class="inp" name="service_code" id="appointment-service" required></select></div>
+              <div class="fld"><label>Services (booked sequentially)</label><select class="inp" name="service_codes" id="appointment-service" multiple required></select></div>
               <div class="fld"><label>Urgency</label><select class="inp" name="urgency"><option value="ROUTINE">Routine</option><option value="URGENT">Urgent</option><option value="EMERGENCY">Emergency</option></select></div>
               <div class="fld"><label>Appointment contact</label><input class="inp" name="appointment_contact" maxlength="200"></div>
+              <div class="fld"><label>Owner</label><input class="inp" name="owner_name" maxlength="200"></div>
+              <div class="fld"><label>Presenter</label><input class="inp" name="presenter_name" maxlength="200"></div>
+              <div class="fld"><label>Referring veterinarian</label><input class="inp" name="referring_vet" maxlength="200"></div>
               <div class="fld"><label>Veterinarian</label><select class="inp" id="appointment-practitioner" name="practitioner_id"><option value="">Assign later</option></select></div>
               <div class="fld"><label>Room / resource</label><select class="inp" id="appointment-resource" name="resource_id"><option value="">No resource selected</option></select></div>
               <div class="fld"><label>Start</label><input class="inp" name="starts_at" type="datetime-local" required></div>
               <div class="fld"><label>End</label><input class="inp" name="ends_at" type="datetime-local" required></div>
               <div class="fld"><label>Reason for visit</label><textarea class="inp" name="reason" maxlength="4000" rows="2"></textarea></div>
               <div class="fld"><label>Preparation or operational notes</label><textarea class="inp" name="notes" maxlength="4000" rows="2"></textarea></div>
+              <div class="fld"><label>Preparation instructions</label><textarea class="inp" name="preparation_instructions" maxlength="4000" rows="2"></textarea></div>
+              <div class="fld"><label>Supporting staff (active practitioners)</label><select class="inp" name="supporting_staff_ids" id="appointment-supporting-staff" multiple></select></div>
               <div class="wb-form-actions"><button class="btn" id="appointment-find-slots" type="button">Find valid slots</button></div>
               <div id="appointment-slot-status" class="p1-api-status" role="status" aria-live="polite"></div>
               <div id="appointment-slot-records" class="wb-table-wrap"></div>
@@ -1698,8 +1713,9 @@
           <div class="wb-new-time"><div class="fld"><label>New start</label><input class="inp" id="new-start" type="datetime-local"></div>
             <div class="fld"><label>New end</label><input class="inp" id="new-end" type="datetime-local"></div></div>
         </div><div id="appointment-records" class="wb-table-wrap"></div></div>
+        <div class="card"><div class="ch">Visit follow-up queue</div><p class="muted">Completed visits with an assigned follow-up date remain here until a permitted staff member records completion.</p><div id="appointment-follow-ups" class="wb-table-wrap"></div></div>
         <div class="card"><div class="ch">Roster and qualification records</div>
-          <p class="muted">Qualifications and shifts are recorded for the authorized branch. Assignment currently does not enforce service-specific eligibility; that rule needs client approval.</p>
+          <p class="muted">Qualifications, clinic shifts, breaks, leave, on-call and field duty are recorded for this branch. Normal appointment requests enforce clinic shift, leave, break, qualification, resource and hard overlap rules. Emergency override and supervision rules are not enabled until configured.</p>
           <div id="roster-records" class="wb-table-wrap"></div></div>
         <div class="card" id="roster-admin-area" hidden><div class="ch">Manage local roster</div>
           <p class="muted">Local prototype only. Add the approved practitioner list, qualification records, and duty shifts for this branch.</p>
@@ -1711,12 +1727,13 @@
             <div class="fld"><label>Valid until (optional)</label><input class="inp" name="valid_until" type="datetime-local"></div>
             <div class="wb-form-actions"><button class="btn" type="submit">Record qualification</button></div></form>
           <form id="roster-shift-form" class="fg r3 wb-form"><div class="fld"><label>Practitioner</label><select class="inp" name="practitioner_id" id="roster-shift-practitioner" required></select></div>
+            <div class="fld"><label>Roster entry type</label><select class="inp" name="shift_kind"><option value="CLINIC">Clinic shift</option><option value="BREAK">Break</option><option value="LEAVE">Leave</option><option value="ON_CALL">On-call</option><option value="FIELD_DUTY">Field duty</option></select></div>
             <div class="fld"><label>Shift starts</label><input class="inp" name="starts_at" type="datetime-local" required></div>
             <div class="fld"><label>Shift ends</label><input class="inp" name="ends_at" type="datetime-local" required></div>
             <div class="wb-form-actions"><button class="btn" type="submit">Record duty shift</button></div></form>
           <div class="ch" style="margin-top:16px">Branch booking rules</div>
           <p class="muted">Enter Moriton-approved service durations and recurring branch hours. Until hours and a service are configured, requests cannot pass server-side checks.</p>
-          <form id="appointment-service-form" class="fg r3 wb-form"><div class="fld"><label>Service code</label><input class="inp" name="code" required maxlength="80"></div><div class="fld"><label>Service name</label><input class="inp" name="display_name" required maxlength="160"></div><div class="fld"><label>Duration (minutes)</label><input class="inp" name="duration_minutes" type="number" min="1" max="1440" value="60" required></div><div class="fld"><label>Preparation buffer (minutes)</label><input class="inp" name="preparation_minutes" type="number" min="0" max="1440" value="0"></div><div class="fld"><label>Recovery buffer (minutes)</label><input class="inp" name="recovery_minutes" type="number" min="0" max="1440" value="0"></div><div class="fld"><label>Required qualification codes (comma separated)</label><input class="inp" name="qualification_codes"></div><div class="fld"><label>Required resource type</label><input class="inp" name="required_resource_type" maxlength="40" placeholder="room, imaging, etc."></div><div class="fld"><label><input type="checkbox" name="assignment_approval_required"> Head Doctor approval required for vet assignment</label></div><div class="wb-form-actions"><button class="btn btn-p" type="submit">Add service rule</button></div></form>
+          <form id="appointment-service-form" class="fg r3 wb-form"><div class="fld"><label>Service code</label><input class="inp" name="code" required maxlength="80"></div><div class="fld"><label>Service name</label><input class="inp" name="display_name" required maxlength="160"></div><div class="fld"><label>Duration (minutes)</label><input class="inp" name="duration_minutes" type="number" min="1" max="1440" value="60" required></div><div class="fld"><label>Preparation buffer (minutes)</label><input class="inp" name="preparation_minutes" type="number" min="0" max="1440" value="0"></div><div class="fld"><label>Recovery buffer (minutes)</label><input class="inp" name="recovery_minutes" type="number" min="0" max="1440" value="0"></div><div class="fld"><label>Preparation instructions</label><textarea class="inp" name="preparation_instructions" maxlength="4000"></textarea></div><div class="fld"><label>Required qualification codes (comma separated)</label><input class="inp" name="qualification_codes"></div><div class="fld"><label>Required resource type</label><input class="inp" name="required_resource_type" maxlength="40" placeholder="room, imaging, etc."></div><div class="fld"><label><input type="checkbox" name="assignment_approval_required"> Head Doctor approval required for vet assignment</label></div><div class="wb-form-actions"><button class="btn btn-p" type="submit">Add service rule</button></div></form>
           <form id="branch-hours-form" class="fg r3 wb-form"><div class="fld"><label>Weekday</label><select class="inp" name="weekday"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></div><div class="fld"><label>Opens (Mongolia time)</label><input class="inp" name="opens_at" type="time"></div><div class="fld"><label>Closes (Mongolia time)</label><input class="inp" name="closes_at" type="time"></div><div class="fld"><label>Effective from (optional)</label><input class="inp" name="effective_from" type="date"></div><div class="fld"><label>Effective until (optional)</label><input class="inp" name="effective_until" type="date"></div><div class="fld"><label><input type="checkbox" name="closed"> Branch closed this weekday</label></div><div class="wb-form-actions"><button class="btn" type="submit">Add working hours</button></div></form>
           <div id="appointment-config-records" class="wb-table-wrap"></div>
           <form id="schedule-resource-form" class="fg r3 wb-form"><div class="fld"><label>Room or equipment name</label><input class="inp" name="name" required maxlength="160"></div><div class="fld"><label>Resource type</label><input class="inp" name="resource_type" required maxlength="40" placeholder="room, imaging, etc."></div><div class="wb-form-actions"><button class="btn" type="submit">Add resource</button></div></form>

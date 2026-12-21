@@ -9,6 +9,8 @@ from .models import (
     ClinicalNoteRevision,
     Contact,
     InboxReceipt,
+    Lead,
+    LeadActivity,
     Practitioner,
     ReceptionTask,
     ReceptionTaskHistory,
@@ -50,6 +52,14 @@ class RegistryWorkflowTests(TestCase):
         contact_b = Contact.objects.create(organization_id=self.organization_id, branch_id=self.branch_id,
                                            created_by=self.actor_id, display_name="Owner B", normalized_phone="00123")
         self.assertNotEqual(contact_a.id, contact_b.id)
+
+    def test_microchip_is_normalized_before_duplicate_review(self):
+        horse = self.create_horse(identifiers=[{"type": "microchip", "value": "98 76-AB 12"}])
+        identifier = horse.identifiers.get()
+        self.assertEqual(identifier.value, "9876AB12")
+        with self.assertRaises(DuplicateIdentity) as caught:
+            self.create_horse(name="Another horse", identifiers=[{"type": "microchip", "value": "9876ab12"}])
+        self.assertEqual(caught.exception.candidates[0].id, horse.id)
 
     def test_party_role_requires_same_scope_and_valid_time_window(self):
         horse = self.create_horse()
@@ -162,7 +172,7 @@ class R1VerticalSliceApiTests(TestCase):
             "registry.read", "registry.create", "reception.read", "reception.create",
             "reception.assign", "reception.link", "reception.resolve", "visit.read",
             "visit.create", "visit.arrive", "visit.assign", "clinical_note.draft.write",
-            "contact.read", "contact.create", "party.create", "roster.read", "roster.manage",
+            "contact.read", "contact.create", "party.create", "roster.read", "roster.manage", "lead.update",
         ]
         ServiceMembership.objects.create(
             organization_id=self.organization_id, branch_id=self.branch_id,
@@ -187,6 +197,37 @@ class R1VerticalSliceApiTests(TestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["status"], ReceptionTask.Status.NEW)
         self.assertEqual(self.client.get("/api/v1/reception/tasks").status_code, 200)
+
+    def test_intake_review_classification_is_versioned_and_audited(self):
+        task = self.client.post("/api/v1/reception/tasks", {
+            "customer_name": "Synthetic possible repeat", "phone": "00123", "summary": "Review request",
+        }, format="json")
+        self.assertEqual(task.status_code, 201, task.data)
+        classified = self.client.post(f"/api/v1/reception/tasks/{task.data['id']}/actions", {
+            "action": "classify", "label": "possible_repeat", "reason": "Same caller and request window",
+            "expected_version": task.data["version"],
+        }, format="json")
+        self.assertEqual(classified.status_code, 200, classified.data)
+        self.assertEqual(classified.data["review_label"], "possible_repeat")
+        self.assertTrue(ReceptionTaskHistory.objects.filter(task_id=task.data["id"], action="classify",
+            actor_id=self.actor_id).exists())
+        self.assertTrue(AuditEvent.objects.filter(aggregate_id=task.data["id"], action="reception.classified").exists())
+
+    def test_general_enquiry_resolution_closes_intake_with_reason_and_audit(self):
+        task = self.client.post("/api/v1/reception/tasks", {
+            "customer_name": "Synthetic general enquiry", "phone": "00124", "summary": "Asked about services",
+        }, format="json")
+        self.assertEqual(task.status_code, 201, task.data)
+        resolved = self.client.post(f"/api/v1/reception/tasks/{task.data['id']}/actions", {
+            "action": "resolve_enquiry", "outcome": "general_enquiry",
+            "reason": "Service information provided; no horse record or booking required.",
+            "expected_version": task.data["version"],
+        }, format="json")
+        self.assertEqual(resolved.status_code, 200, resolved.data)
+        self.assertEqual(resolved.data["status"], ReceptionTask.Status.RESOLVED)
+        self.assertEqual(resolved.data["review_label"], "general_enquiry")
+        self.assertTrue(ReceptionTaskHistory.objects.filter(task_id=task.data["id"], action="resolve_enquiry",
+            actor_id=self.actor_id).exists())
 
     def test_operator_intake_returns_readable_datetime_phone_reference(self):
         response = self.client.post("/api/v1/reception/tasks", {
@@ -278,20 +319,38 @@ class R1VerticalSliceApiTests(TestCase):
         self.assertGreaterEqual(AuditEvent.objects.count(), 7)
 
     @override_settings(DEBUG=True, MORITON_LOCAL_AUTH_ENABLED=True)
-    def test_registration_intake_is_atomic_and_visit_list_has_waiting_room_details(self):
+    def test_registration_intake_is_atomic_and_does_not_create_a_visit(self):
+        visits_before = Visit.objects.count()
         response = self.client.post("/api/v1/registration-intakes", {
             "horse": {"name": "Synthetic Intake Horse", "breed": "Test breed", "identifiers": []},
-            "parties": [{"role": "owner", "display_name": "Synthetic Owner", "phone": "0000000000"}],
+            "parties": [{"role": "owner", "display_name": "Synthetic Owner", "phone": "0000000000"},
+                        {"role": "trainer", "display_name": "Synthetic Trainer", "phone": "0000000001"}],
             "phone": "0000000000", "summary": "Synthetic intake summary",
         }, format="json")
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(response.data["visit"]["slip_number"], "000001")
-        listed = self.client.get("/api/v1/visits")
-        self.assertEqual(listed.status_code, 200)
-        visit = next(row for row in listed.data["items"] if row["id"] == response.data["visit"]["id"])
-        self.assertEqual(visit["horse"]["name"], "Synthetic Intake Horse")
-        self.assertEqual(visit["owner"]["display_name"], "Synthetic Owner")
-        self.assertIn("Synthetic intake summary", visit["reception"]["summary"])
+        self.assertNotIn("visit", response.data)
+        self.assertEqual(Visit.objects.count(), visits_before)
+        self.assertEqual(response.data["horse"]["name"], "Synthetic Intake Horse")
+        self.assertEqual(response.data["parties"][0]["contact"]["display_name"], "Synthetic Owner")
+        self.assertEqual(response.data["parties"][1]["role"], "trainer")
+        self.assertEqual(response.data["parties"][1]["contact"]["display_name"], "Synthetic Trainer")
+        self.assertIn("Synthetic intake summary", response.data["reception_task"]["summary"])
+
+    def test_manual_lead_status_change_requires_reason_and_records_actor(self):
+        lead = Lead.objects.create(organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, contact_name="Synthetic lead", status=Lead.Status.NEW)
+        denied = self.client.patch(f"/api/v1/leads/{lead.id}", {
+            "status": Lead.Status.UNDER_REVIEW, "expected_version": lead.version,
+        }, format="json")
+        self.assertEqual(denied.status_code, 400, denied.data)
+        changed = self.client.patch(f"/api/v1/leads/{lead.id}", {
+            "status": Lead.Status.UNDER_REVIEW, "reason": "Staff reviewed the enquiry",
+            "expected_version": lead.version,
+        }, format="json")
+        self.assertEqual(changed.status_code, 200, changed.data)
+        event = LeadActivity.objects.get(lead=lead, kind="status_changed")
+        self.assertEqual(event.actor_id, self.actor_id)
+        self.assertEqual(event.details["reason"], "Staff reviewed the enquiry")
 
     @override_settings(DEBUG=True, MORITON_LOCAL_AUTH_ENABLED=True)
     def test_roster_admin_records_practitioner_qualification_and_shift_with_audit(self):

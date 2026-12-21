@@ -1,14 +1,14 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from uuid import uuid4
 
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from .models import (
-    Appointment, AuditEvent, BranchProfile, Contact, Horse, HorsePartyRole,
+    Appointment, AppointmentService, AuditEvent, BranchProfile, BranchWorkingHours, Contact, Horse, HorsePartyRole, Lead,
     Practitioner, PractitionerQualification, PractitionerShift, ScheduleResource, ServiceMembership,
 )
-from .scheduling import request_appointment
+from .scheduling import mark_appointment_no_show, request_appointment
 
 
 @override_settings(DEBUG=True, MORITON_LOCAL_AUTH_ENABLED=True)
@@ -18,6 +18,7 @@ class ReleaseWorkbenchTests(TestCase):
         self.permissions = ["branch.read", "branch.manage", "contact.read", "contact.create", "party.create",
                             "audit.read", "appointment.read", "appointment.request", "appointment.reschedule",
                             "appointment.cancel", "appointment.confirm", "appointment.arrive", "roster.read"]
+        self.permissions.append("appointment.complete")
         self.member = ServiceMembership.objects.create(organization_id=self.org, branch_id=self.branch,
             actor_id=self.actor, role="synthetic-local", permissions=self.permissions)
         self.client = self.authenticated()
@@ -26,6 +27,11 @@ class ReleaseWorkbenchTests(TestCase):
         self.room = ScheduleResource.objects.create(organization_id=self.org, branch_id=self.branch,
             created_by=self.actor, name="Synthetic room", resource_type="room")
         self.start = datetime(2026, 11, 19, 9, tzinfo=timezone.utc)
+        AppointmentService.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, code="SYNTHETIC-DEFAULT", display_name="Synthetic default service")
+        for weekday in range(7):
+            BranchWorkingHours.objects.create(organization_id=self.org, branch_id=self.branch,
+                created_by=self.actor, weekday=weekday, opens_at=time(0), closes_at=time(23, 59))
         self.scope = {"organization_id": self.org, "branch_id": self.branch, "actor_id": self.actor}
 
     def authenticated(self, enforce_csrf=False):
@@ -40,9 +46,11 @@ class ReleaseWorkbenchTests(TestCase):
     def reserve(self, start=None, branch=None, room=None):
         return request_appointment(organization_id=self.org, branch_id=branch or self.branch,
             actor_id=self.actor, horse_id=self.horse.id, resource_id=(room or self.room).id,
-            starts_at=start or self.start, ends_at=(start or self.start) + timedelta(hours=1))
+            starts_at=start or self.start, ends_at=(start or self.start) + timedelta(hours=1),
+            service_code="SYNTHETIC-DEFAULT")
 
     def action(self, appointment, action, **extra):
+        if action == "cancel": extra.setdefault("requester", "Synthetic owner")
         return self.client.post(f"/api/v1/appointments/{appointment.id}/actions",
             {"action": action, "expected_version": appointment.version, "reason": "Synthetic staff request", **extra},
             format="json")
@@ -162,6 +170,23 @@ class ReleaseWorkbenchTests(TestCase):
         stale = self.action(first, "cancel")
         self.assertEqual(stale.status_code, 409)
 
+    def test_reschedule_keeps_lead_booked_when_another_appointment_remains_confirmed(self):
+        lead = Lead.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, contact_name="Synthetic lead", status=Lead.Status.NEW)
+        first, other = self.reserve(), self.reserve(self.start + timedelta(hours=2))
+        first.lead = other.lead = lead
+        first.save(update_fields=["lead"])
+        other.save(update_fields=["lead"])
+        self.assertEqual(self.action(first, "confirm").status_code, 200)
+        first.refresh_from_db()
+        self.assertEqual(self.action(other, "confirm").status_code, 200)
+        other.refresh_from_db()
+        result = self.action(first, "reschedule", starts_at=(self.start + timedelta(hours=4)).isoformat(),
+            ends_at=(self.start + timedelta(hours=5)).isoformat())
+        self.assertEqual(result.status_code, 200, result.data)
+        lead.refresh_from_db()
+        self.assertEqual(lead.status, Lead.Status.APPOINTMENT_BOOKED)
+
     def test_cancel_requires_reason_and_arrived_records_cannot_be_rescheduled(self):
         appointment = self.reserve()
         self.assertEqual(self.action(appointment, "cancel", reason=" ").status_code, 400)
@@ -185,6 +210,62 @@ class ReleaseWorkbenchTests(TestCase):
         self.assertEqual(self.action(other, "cancel").status_code, 404)
         rows = self.client.get("/api/v1/appointments", self.window()).data["items"]
         self.assertNotIn(str(other.id), [r["id"] for r in rows])
+
+    def test_follow_up_queue_lists_and_completes_an_open_item(self):
+        appointment = Appointment.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, horse=self.horse, starts_at=self.start, ends_at=self.start + timedelta(hours=1),
+            status=Appointment.Status.COMPLETED, completion_disposition="CONTACT_REQUIRED",
+            follow_up_due_at=self.start + timedelta(days=1), follow_up_owner=self.actor)
+        queue = self.client.get("/api/v1/appointment-follow-ups")
+        self.assertEqual(queue.status_code, 200, queue.data)
+        self.assertEqual(queue.data["items"][0]["appointment"]["id"], str(appointment.id))
+        completed = self.client.post(f"/api/v1/appointments/{appointment.id}/actions", {
+            "action": "follow_up_complete", "expected_version": appointment.version,
+            "reason": "Owner contacted; guidance provided",
+        }, format="json")
+        self.assertEqual(completed.status_code, 200, completed.data)
+        self.assertIsNone(completed.data["follow_up_due_at"])
+        self.assertEqual(self.client.get("/api/v1/appointment-follow-ups").data["items"], [])
+        self.assertTrue(AuditEvent.objects.filter(action="appointment.follow_up_completed",
+            aggregate_id=appointment.id).exists())
+
+    def test_sequential_service_bundle_and_supporting_staff_are_enforced(self):
+        AppointmentService.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, code="SYNTHETIC-SECOND", display_name="Second service", duration_minutes=30)
+        staff = Practitioner.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, display_name="Synthetic assistant")
+        PractitionerShift.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, practitioner=staff, starts_at=self.start - timedelta(hours=1),
+            ends_at=self.start + timedelta(hours=4))
+        appointment = request_appointment(organization_id=self.org, branch_id=self.branch,
+            actor_id=self.actor, horse_id=self.horse.id, resource_id=self.room.id,
+            starts_at=self.start, ends_at=self.start + timedelta(minutes=90),
+            service_code="SYNTHETIC-DEFAULT", service_codes=["SYNTHETIC-DEFAULT", "SYNTHETIC-SECOND"],
+            supporting_staff_ids=[staff.id], owner_name="Synthetic owner",
+            preparation_instructions="Fast the horse for the configured period")
+        self.assertEqual(appointment.service_codes, ["SYNTHETIC-DEFAULT", "SYNTHETIC-SECOND"])
+        self.assertEqual(appointment.owner_name, "Synthetic owner")
+        self.assertEqual(appointment.supporting_staff_ids, [str(staff.id)])
+        other_horse = Horse.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, name="Synthetic second horse")
+        other_room = ScheduleResource.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, name="Synthetic second room", resource_type="room")
+        with self.assertRaisesRegex(ValueError, "supporting staff"):
+            request_appointment(organization_id=self.org, branch_id=self.branch, actor_id=self.actor,
+                horse_id=other_horse.id, resource_id=other_room.id, starts_at=self.start,
+                ends_at=self.start + timedelta(hours=1), service_code="SYNTHETIC-DEFAULT",
+                supporting_staff_ids=[staff.id])
+
+    def test_no_show_creates_a_follow_up_queue_item(self):
+        appointment = Appointment.objects.create(organization_id=self.org, branch_id=self.branch,
+            created_by=self.actor, horse=self.horse, starts_at=self.start, ends_at=self.start + timedelta(hours=1),
+            status=Appointment.Status.CONFIRMED)
+        no_show = mark_appointment_no_show(appointment_id=appointment.id, organization_id=self.org,
+            branch_id=self.branch, actor_id=self.actor, expected_version=1, notes="No arrival after grace period")
+        self.assertEqual(no_show.status, Appointment.Status.NO_SHOW)
+        self.assertIsNotNone(no_show.follow_up_due_at)
+        self.assertEqual(no_show.follow_up_owner, self.actor)
+        self.assertEqual(self.client.get("/api/v1/appointment-follow-ups").data["items"][0]["appointment"]["id"], str(appointment.id))
 
     def test_roster_is_scoped_and_read_windows_are_bounded(self):
         person = Practitioner.objects.create(organization_id=self.org, branch_id=self.branch,

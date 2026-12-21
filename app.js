@@ -2589,6 +2589,7 @@ async function searchRegistrationContacts() {
     { id: 'r-api-owner-match', name: $('#r-owner').value.trim(), phone: $('#r-phone').value.trim() },
     { id: 'r-api-rep-match', name: $('#r-representative').value.trim(), phone: $('#r-representative-phone').value.trim() },
     { id: 'r-api-payer-match', name: $('#r-payer').value.trim(), phone: $('#r-payer-phone').value.trim() },
+    { id: 'r-api-trainer-match', name: $('#r-trainer').value.trim(), phone: $('#r-trainer-phone').value.trim() },
   ];
   try {
     for (const entry of entries) {
@@ -2747,8 +2748,8 @@ function findExamNumDuplicate(examNum, excludeId) {
 }
 
 function clearReg() {
-  ['r-name','r-age','r-breed','r-mark','r-owner','r-phone','r-phone2','r-soum','r-symp','r-extra','r-iabd',
-    'r-representative','r-representative-phone','r-payer','r-payer-phone'].forEach(id => { const el = $('#'+id); if (el) el.value = ''; });
+  ['r-name','r-age','r-breed','r-mark','r-owner','r-phone','r-phone2','r-soum','r-symp','r-extra','r-iabd','r-microchip',
+    'r-representative','r-representative-phone','r-payer','r-payer-phone','r-trainer','r-trainer-phone'].forEach(id => { const el = $('#'+id); if (el) el.value = ''; });
   ['r-api-owner-match','r-api-rep-match','r-api-payer-match'].forEach(id => { const el = $('#'+id); if (el) el.replaceChildren(new Option('No existing contact selected', '')); });
   $('#r-api-horse-match').replaceChildren(new Option('Select only after reviewing the candidate', ''));
   $('#r-api-horse-review').hidden = true;
@@ -2791,6 +2792,7 @@ async function submitReg() {
   addParty('owner', owner, phone, 'r-api-owner-match');
   addParty('representative', $('#r-representative').value, $('#r-representative-phone').value, 'r-api-rep-match');
   addParty('payer', $('#r-payer').value, $('#r-payer-phone').value, 'r-api-payer-match');
+  addParty('trainer', $('#r-trainer').value, $('#r-trainer-phone').value, 'r-api-trainer-match');
   if (parties.some(party => !party.contact_id) && !api.can('contact.create')) {
     toast('The P1 session needs contact.create to add a new owner, representative or payer. Search and select an existing contact, or request that permission.', 'err');
     return;
@@ -2807,9 +2809,9 @@ async function submitReg() {
     $('#r-date').value ? `Date entered: ${$('#r-date').value}` : '',
     $('#r-extra').value.trim() ? `Additional notes: ${$('#r-extra').value.trim()}` : '',
   ].filter(Boolean).join('\n');
-  const identifiers = $('#r-iabd').value.trim()
-    ? [{ type: 'iabd', value: $('#r-iabd').value.trim() }]
-    : [];
+  const identifiers = [];
+  if ($('#r-iabd').value.trim()) identifiers.push({ type: 'iabd', value: $('#r-iabd').value.trim() });
+  if ($('#r-microchip').value.trim()) identifiers.push({ type: 'microchip', value: $('#r-microchip').value.trim() });
   const button = $('#r-submit');
   if (button) button.disabled = true;
   try {
@@ -2820,11 +2822,10 @@ async function submitReg() {
     else payload.horse = { name, breed: $('#r-breed').value.trim(), identifiers };
     const result = await api.registerIntake(payload);
     clearReg();
-    $('#r-examnum').value = result.visit.slip_number;
-    $('#r-api-status').textContent = `Registered ${result.horse.name}; visit ${result.visit.slip_number} was assigned by the Clinical API.`;
+    $('#r-examnum').value = '';
+    $('#r-api-status').textContent = `Registered ${result.horse.name}; registration and reception records were saved. Create a visit separately when the customer arrives.`;
     $('#r-api-status').className = 'p1-inline-status ok';
-    toast(`Horse and visit registered · ${result.visit.slip_number}`, 'ok');
-    nav('waiting');
+    toast(`Horse registration saved · ${result.horse.name}`, 'ok');
   } catch (error) {
     const candidates = error.payload?.error?.details?.candidates || [];
     const candidateNames = candidates.map(candidate => candidate.name).filter(Boolean);

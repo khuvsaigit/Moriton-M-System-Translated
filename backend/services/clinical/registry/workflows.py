@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from datetime import datetime, timezone
 from typing import Any
@@ -107,6 +108,14 @@ def create_horse(*, organization_id: UUID, branch_id: UUID, actor_id: UUID,
                  name: str, breed: str = "", tamga: str = "", identifiers: list[dict] | None = None,
                  birth_year: int | None = None) -> Horse:
     identifiers = identifiers or []
+    identifiers = [{**row,
+        "type": "microchip" if str(row.get("type", "")).strip().lower().replace("_", "") == "microchip" else str(row.get("type", "")).strip(),
+        "value": re.sub(r"[^A-Z0-9]", "", str(row.get("value", "")).upper())
+            if str(row.get("type", "")).strip().lower().replace("_", "") == "microchip"
+            else str(row.get("value", "")).strip(),
+    } for row in identifiers]
+    if any(str(row.get("type", "")).lower() == "microchip" and not row.get("value") for row in identifiers):
+        raise ValueError("microchip identifiers must contain at least one letter or digit")
     candidates = find_horse_candidates(organization_id=organization_id, branch_id=branch_id,
                                        name=name, tamga=tamga, identifiers=identifiers)
     if candidates:

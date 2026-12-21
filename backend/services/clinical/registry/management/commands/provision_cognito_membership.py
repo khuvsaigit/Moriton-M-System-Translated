@@ -19,6 +19,7 @@ class Command(BaseCommand):
         parser.add_argument("--permission", action="append", required=True,
                             help="Repeat for each client-approved permission, e.g. --permission lead.read.")
         parser.add_argument("--actor-id", help="Optional existing actor UUID; otherwise a new UUID is created.")
+        parser.add_argument("--display-name", default="", help="Optional staff name shown in branch work queues.")
 
     def handle(self, *args, **options):
         issuer = options["issuer"].rstrip("/")
@@ -45,12 +46,16 @@ class Command(BaseCommand):
                 branch_id=branch_id,
                 actor_id=actor_id,
                 role=role,
-                defaults={"permissions": permissions, "active": True, "policy_version": 1},
+                defaults={"permissions": permissions, "active": True, "policy_version": 1,
+                          "display_name": options["display_name"].strip()[:200]},
             )
             if not membership.active:
                 raise CommandError("The matching membership is inactive; reactivate it through the approved access process.")
             if sorted(membership.permissions) != permissions:
                 raise CommandError("An existing membership has different permissions; use a reviewed permission-change process.")
+            if options["display_name"].strip() and membership.display_name != options["display_name"].strip()[:200]:
+                membership.display_name = options["display_name"].strip()[:200]
+                membership.save(update_fields=["display_name", "updated_at"])
 
             link, link_created = CognitoIdentityLink.objects.get_or_create(
                 issuer=issuer,

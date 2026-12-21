@@ -1,11 +1,11 @@
-from datetime import timedelta
+from datetime import time, timedelta
 from uuid import uuid4
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Appointment, AuditEvent, ClinicalNoteRevision, Horse, ScreeningAnswer, ScreeningReview, ServiceMembership, Visit
+from .models import Appointment, AppointmentService, AuditEvent, BranchWorkingHours, ClinicalNoteRevision, Horse, ScreeningAnswer, ScreeningReview, ServiceMembership, Visit
 from .screening import create_screening_form, create_screening_form_version, publish_screening_form_version
 
 
@@ -23,6 +23,11 @@ class R4R5ApiTests(TestCase):
             organization_id=self.organization_id, branch_id=self.branch_id,
             created_by=self.actor_id, horse=self.horse, slip_number="R4-R5-SYN-1",
         )
+        AppointmentService.objects.create(organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, code="SYNTHETIC-DEFAULT", display_name="Synthetic default service")
+        for weekday in range(7):
+            BranchWorkingHours.objects.create(organization_id=self.organization_id, branch_id=self.branch_id,
+                created_by=self.actor_id, weekday=weekday, opens_at=time(0), closes_at=time(23, 59))
         self.membership = ServiceMembership.objects.create(
             organization_id=self.organization_id, branch_id=self.branch_id,
             actor_id=self.actor_id, role="clinician",
@@ -216,7 +221,8 @@ class R4R5ApiTests(TestCase):
         starts = timezone.now() + timedelta(days=1)
         appointment = self.client.post("/api/v1/appointments", {
             "horse_id": horse.data["id"], "resource_id": resource.data["id"], "starts_at": starts.isoformat(),
-            "ends_at": (starts + timedelta(hours=1)).isoformat(),
+            "ends_at": (starts + timedelta(hours=1)).isoformat(), "service_code": "SYNTHETIC-DEFAULT",
+            "idempotency_key": str(uuid4()),
         }, format="json")
         self.assertEqual(appointment.status_code, 201, appointment.data)
         self.assertEqual(appointment.data["status"], Appointment.Status.REQUESTED)

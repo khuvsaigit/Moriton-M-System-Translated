@@ -68,9 +68,9 @@ paths:
       responses: {'201': {description: Contact recorded with audit}, '403': {description: Local prototype unavailable}}
   /registration-intakes:
     post:
-      operationId: registerHorseAndVisitFromOriginalUI
+      operationId: registerHorseAndReceptionFromOriginalUI
       security: [{sessionAuth: []}]
-      description: Local prototype only. Creates a new horse or links a staff-selected existing horse, explicitly selected or new party contacts, role links, reception history and a server-numbered visit in one transaction. It does not infer identity from shared phone numbers. Requires contact.read, party.create, reception.create, reception.link and visit.create, plus registry.create for a new horse or registry.read for a selected horse. contact.create is needed when a new contact is supplied.
+      description: Local prototype only. Creates a new horse or links a staff-selected existing horse, explicitly selected or new owner, representative, payer and trainer contacts, role links and reception history in one transaction. A contact may hold multiple party roles. It does not create a visit or infer identity from shared phone numbers. Requires contact.read, party.create, reception.create and reception.link, plus registry.create for a new horse or registry.read for a selected horse. contact.create is needed when a new contact is supplied.
       requestBody:
         required: true
         content:
@@ -88,7 +88,7 @@ paths:
                     type: object
                     required: [role]
                     properties:
-                      role: {type: string, enum: [owner, representative, payer]}
+                      role: {type: string, enum: [owner, representative, payer, trainer]}
                       contact_id: {type: string, format: uuid}
                       display_name: {type: string, maxLength: 200}
                       phone: {type: string, maxLength: 32}
@@ -96,7 +96,7 @@ paths:
                 phone: {type: string, maxLength: 32}
                 summary: {type: string}
       responses:
-        '201': {description: 'Horse, party links, reception task and server-numbered visit created atomically'}
+        '201': {description: 'Horse, party links and reception task created atomically; no visit is created'}
         '400': {description: Invalid intake fields}
         '403': {description: A required permission is missing or local prototype is disabled}
         '409': {description: Possible duplicate horse with staff-review candidates}
@@ -233,7 +233,9 @@ paths:
         - {in: query, name: days, schema: {type: integer, minimum: 1, maximum: 14, default: 7}}
         - {in: query, name: step_minutes, schema: {type: integer, enum: [5, 10, 15, 20, 30, 60], default: 15}}
         - {in: query, name: horse_id, schema: {type: string, format: uuid}}
-      responses: {'200': {description: 'Slots satisfying configured branch hours, service duration/buffers, practitioner roster/qualifications and resource type; overlaps are returned as warnings and do not filter the slot; travel, continuity and supervision are not yet configured.'}}
+        - {in: query, name: service_codes, schema: {type: string, description: Comma-separated list of up to eight services booked sequentially}}
+        - {in: query, name: supporting_staff_ids, schema: {type: string, description: Comma-separated active practitioner IDs}}
+      responses: {'200': {description: 'Slots satisfy combined service durations/buffers, branch hours, clinic shifts, breaks, leave, qualifications, resources, supporting staff, and hard-overlap checks. On-call priority, travel, continuity and supervision remain configurable or pending.'}}
   /roster/resources:
     post:
       operationId: createBranchScheduleResource
@@ -247,6 +249,14 @@ paths:
         - {$ref: '#/components/parameters/WindowStart'}
         - {$ref: '#/components/parameters/WindowEnd'}
       responses: {'200': {description: 'Up to 200 scoped appointments and practitioner workload totals for an explicit timezone-aware window of at most 31 days; supports status, service, setting, arrival type, practitioner and resource filters'}}
+  /appointment-follow-ups:
+    get:
+      operationId: listAppointmentFollowUps
+      security: [{sessionAuth: []}]
+      parameters:
+        - {in: query, name: owner_id, schema: {type: string, format: uuid}}
+        - {in: query, name: overdue, schema: {type: boolean}}
+      responses: {'200': {description: 'Branch-scoped completed appointments with open follow-up dates and owners; appointment.read required'}}
     post:
       operationId: requestAppointment
       security: [{sessionAuth: []}]
@@ -256,7 +266,7 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/AppointmentRequest'}
       responses:
-        '201': {description: Requested slot validated against configured service rules; overlap conditions are returned as warnings and do not block the request}
+        '201': {description: Requested slot validated against configured service rules; hard horse, veterinarian, supporting-staff and resource overlaps are rejected}
         '409': {description: Invalid configured booking rule or idempotency-key mismatch}
   /inpatient/episodes:
     get:
@@ -425,6 +435,7 @@ paths:
               properties:
                 expected_version: {type: integer, minimum: 1}
                 status: {type: string}
+                reason: {type: string, maxLength: 1000, description: Required when status changes}
                 request_type: {type: string, enum: [UNCLASSIFIED, GENERAL_ENQUIRY, PRICE_ENQUIRY, ROUTINE_APPOINTMENT, WALK_IN, EMERGENCY, FIELD_VISIT, INPATIENT, SURGERY_SPECIALIST]}
                 assigned_to: {type: [string, 'null'], format: uuid, description: Requires lead.assign; target must be active in this branch and have lead.read}
                 contact_name: {type: string, maxLength: 200}
@@ -433,7 +444,7 @@ paths:
                 summary: {type: string, maxLength: 4000}
                 closure_reason: {type: string, maxLength: 240}
                 horse_id: {type: [string, 'null'], format: uuid}
-      description: Closing a lead requires closure_reason. Appointment and visit derived statuses are not directly editable.
+      description: Every manual status change requires a reason; closing also records closure_reason. Appointment and visit derived statuses are not directly editable.
       responses: {'200': {description: Updated lead; status changes and assignment are appended to history}, '403': {description: lead.update and, when assigning, lead.assign required}, '404': {description: Lead or horse not found in branch}, '409': {description: Version conflict}}
   /leads/{lead_id}/intakes:
     post:
@@ -704,7 +715,7 @@ components:
       required: [contact_id, role, valid_from]
       properties:
         contact_id: {type: string, format: uuid}
-        role: {type: string, enum: [owner, representative, payer]}
+        role: {type: string, enum: [owner, representative, payer, trainer]}
         valid_from: {type: string, format: date-time}
         valid_to: {type: [string, 'null'], format: date-time}
     HorseCreate:
@@ -747,16 +758,19 @@ components:
             preferred_at_local: {type: string, maxLength: 40, description: Local time as stated; no timezone conversion is made until the branch timezone is approved}
             requested_service: {type: string, maxLength: 160}
             horse_reference: {type: string, maxLength: 240}
+            microchip: {type: string, maxLength: 80, description: Normalized to uppercase alphanumeric characters for matching}
             call_occurred_at_local: {type: string, maxLength: 40, description: Local time as stated; timezone remains unconfirmed}
     ReceptionAction:
       type: object
       required: [action, expected_version]
       properties:
-        action: {type: string, enum: [assign, link, resolve]}
+        action: {type: string, enum: [assign, link, resolve, classify, resolve_enquiry]}
         expected_version: {type: integer, minimum: 1}
         assigned_to: {type: string, format: uuid}
         horse_id: {type: string, format: uuid}
         reason: {type: string}
+        label: {type: string, enum: [possible_repeat, correction, cancellation, general_enquiry, unrelated]}
+        outcome: {type: string, enum: [general_enquiry, unrelated], description: Required for resolve_enquiry}
     VisitCreate:
       type: object
       required: [horse_id]
@@ -831,14 +845,17 @@ components:
       type: object
       required: [action, expected_version]
       properties:
-        action: {type: string, enum: [confirm, arrive, start, no_show, complete, assign, approve_assignment, cancel, reschedule]}
+        action: {type: string, enum: [confirm, arrive, start, no_show, complete, follow_up_complete, assign, approve_assignment, cancel, reschedule]}
         expected_version: {type: integer, minimum: 1}
         reason: {type: string, minLength: 1, maxLength: 1000, description: Required for assignment, approval, cancellation and rescheduling}
+        requester: {type: string, maxLength: 200, description: Required for cancellation}
+        outcome: {type: string, enum: [CANCELLED, CLOSED_NOT_PROCEEDING]}
         decision: {type: string, enum: [approve, reject]}
         disposition: {type: string, enum: [NO_FOLLOW_UP, CONTACT_REQUIRED, APPOINTMENT_REQUIRED, INPATIENT, REFERRED]}
         practitioner_id: {type: [string, 'null'], format: uuid}
         resource_id: {type: [string, 'null'], format: uuid}
         follow_up_due_at: {type: string, format: date-time}
+        follow_up_owner: {type: string, format: uuid}
         starts_at: {type: string, format: date-time, description: Required for reschedule}
         ends_at: {type: string, format: date-time, description: Required for reschedule}
     AppointmentRequest:
@@ -852,6 +869,12 @@ components:
         starts_at: {type: string, format: date-time}
         ends_at: {type: string, format: date-time}
         service_code: {type: string, maxLength: 80}
+        service_codes: {type: array, minItems: 1, maxItems: 8, items: {type: string, maxLength: 80}, description: Services are booked sequentially; durations and buffers are summed}
+        owner_name: {type: string, maxLength: 200}
+        presenter_name: {type: string, maxLength: 200}
+        referring_vet: {type: string, maxLength: 200}
+        preparation_instructions: {type: string, maxLength: 4000}
+        supporting_staff_ids: {type: array, maxItems: 10, items: {type: string, format: uuid}}
         care_setting: {type: string, enum: [CLINIC_OUTPATIENT, FIELD_VISIT, EXPECTED_INPATIENT]}
         arrival_type: {type: string, enum: [SCHEDULED, WALK_IN, EMERGENCY]}
         urgency: {type: string, enum: [ROUTINE, URGENT, EMERGENCY]}

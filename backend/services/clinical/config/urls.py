@@ -24,7 +24,7 @@ from registry.api import (
 from registry.dev_auth import LocalCsrfView, LocalDemoScheduleResourceView, LocalMockSessionView
 from registry.internal_events import LocalCall24EventView
 from registry.release_api import (
-    AppointmentAvailabilityView, AppointmentConfigurationItemView, AppointmentConfigurationView, AuditListView, BranchChoiceListView, ContactListView, CurrentBranchView, CurrentSessionView, LeadAssigneeListView, RegistrationIntakeCreateView,
+    AppointmentAvailabilityView, AppointmentConfigurationItemView, AppointmentConfigurationView, AppointmentFollowUpListView, AuditListView, BranchChoiceListView, ContactListView, CurrentBranchView, CurrentSessionView, LeadAssigneeListView, RegistrationIntakeCreateView,
     HorsePartiesView, LeadActivityListCreateView, LeadIntakeLinkView, LeadListCreateView,
     LeadUpdateView, RosterEntryCreateView, RosterPractitionerCreateView, RosterReadView, RosterResourceCreateView,
 )
@@ -63,6 +63,7 @@ urlpatterns = [
     path("api/v1/leads/<uuid:lead_id>/activities", LeadActivityListCreateView.as_view()),
     path("api/v1/visits", VisitListCreateView.as_view()),
     path("api/v1/appointments", AppointmentRequestView.as_view()),
+    path("api/v1/appointment-follow-ups", AppointmentFollowUpListView.as_view()),
     path("api/v1/appointment-configuration", AppointmentConfigurationView.as_view()),
     path("api/v1/appointment-configuration/<str:kind>/<uuid:row_id>", AppointmentConfigurationItemView.as_view()),
     path("api/v1/appointment-availability", AppointmentAvailabilityView.as_view()),

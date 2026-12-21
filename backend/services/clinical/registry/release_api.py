@@ -174,7 +174,7 @@ class ContactInput(serializers.Serializer):
 
 
 class IntakePartyInput(serializers.Serializer):
-    role = serializers.ChoiceField(choices=["owner", "representative", "payer"])
+    role = serializers.ChoiceField(choices=["owner", "representative", "payer", "trainer"])
     contact_id = serializers.UUIDField(required=False)
     display_name = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
     phone = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
@@ -206,10 +206,10 @@ class RegistrationIntakeInput(serializers.Serializer):
 
 
 class RegistrationIntakeCreateView(APIView):
-    """Atomically create a horse, reviewed party links, reception task and visit."""
+    """Create registration records and a reception task without starting a visit."""
     required_permissions = (
         "contact.read", "party.create",
-        "reception.create", "reception.link", "visit.create",
+        "reception.create", "reception.link",
     )
 
     def post(self, request):
@@ -303,13 +303,9 @@ class RegistrationIntakeCreateView(APIView):
                     branch_id=scope.branch_id, actor_id=scope.actor_id, action="link",
                     expected_version=task.version, horse_id=horse.id,
                 )
-                visit = create_visit(
-                    organization_id=scope.organization_id, branch_id=scope.branch_id,
-                    actor_id=scope.actor_id, horse_id=horse.id, reception_task_id=task.id,
-                )
                 task.refresh_from_db()
                 return Response({"horse": _horse_json(horse), "parties": party_results,
-                                 "reception_task": _task_json(task), "visit": _visit_json(visit)}, status=201)
+                                 "reception_task": _task_json(task)}, status=201)
         except ValueError as exc:
             raise ValidationError({"detail": str(exc)}) from exc
 
@@ -347,7 +343,7 @@ class ContactListView(APIView):
 
 class PartyInput(serializers.Serializer):
     contact_id = serializers.UUIDField()
-    role = serializers.ChoiceField(choices=["owner", "representative", "payer"])
+    role = serializers.ChoiceField(choices=["owner", "representative", "payer", "trainer"])
     valid_from = serializers.CharField(max_length=80)
     valid_to = serializers.CharField(max_length=80, allow_null=True, required=False)
 
@@ -443,10 +439,13 @@ class AppointmentListView(APIView):
         with scoped_atomic(scope.organization_id, scope.branch_id):
             rows = Appointment.objects.filter(organization_id=scope.organization_id, branch_id=scope.branch_id,
                 starts_at__lt=window["ends_at"], ends_at__gt=window["starts_at"])
-            for key in ("status", "service_code", "care_setting", "arrival_type", "urgency"):
+            for key in ("status", "care_setting", "arrival_type", "urgency"):
                 value = request.query_params.get(key, "").strip()
                 if value:
                     rows = rows.filter(**{key: value[:80]})
+            service_filter = request.query_params.get("service_code", "").strip()
+            if service_filter:
+                rows = rows.filter(Q(service_code=service_filter[:80]) | Q(service_codes__contains=[service_filter[:80]]))
             for key in ("practitioner_id", "resource_id", "horse_id"):
                 value = request.query_params.get(key, "").strip()
                 if value:
@@ -462,6 +461,7 @@ class AppointmentListView(APIView):
                     continue
                 key = str(row.practitioner_id)
                 bucket = workload.setdefault(key, {"practitioner_id": key, "appointments": 0,
+                    "practitioner_name": row.practitioner.display_name if row.practitioner_id else "",
                     "scheduled_minutes": 0, "remaining_shift_minutes": None, "over_capacity": False})
                 bucket["appointments"] += 1
                 bucket["scheduled_minutes"] += max(0, int((row.ends_at - row.starts_at).total_seconds() // 60))
@@ -469,7 +469,7 @@ class AppointmentListView(APIView):
                 from .models import PractitionerShift
                 shifts = PractitionerShift.objects.filter(
                     organization_id=scope.organization_id, branch_id=scope.branch_id,
-                    practitioner_id__in=list(workload), status="SCHEDULED",
+                    practitioner_id__in=list(workload), status="SCHEDULED", kind="CLINIC",
                     starts_at__lt=window["ends_at"], ends_at__gt=window["starts_at"],
                 )
                 capacity = {}
@@ -477,6 +477,14 @@ class AppointmentListView(APIView):
                     start = max(shift.starts_at, window["starts_at"])
                     end = min(shift.ends_at, window["ends_at"])
                     capacity[str(shift.practitioner_id)] = capacity.get(str(shift.practitioner_id), 0) + max(0, int((end - start).total_seconds() // 60))
+                unavailable = PractitionerShift.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, practitioner_id__in=list(workload), status="SCHEDULED",
+                    kind__in=["BREAK", "LEAVE"], starts_at__lt=window["ends_at"], ends_at__gt=window["starts_at"])
+                for blocked in unavailable:
+                    start = max(blocked.starts_at, window["starts_at"])
+                    end = min(blocked.ends_at, window["ends_at"])
+                    key = str(blocked.practitioner_id)
+                    capacity[key] = max(0, capacity.get(key, 0) - max(0, int((end - start).total_seconds() // 60)))
                 for key, bucket in workload.items():
                     if key in capacity:
                         bucket["remaining_shift_minutes"] = max(0, capacity[key] - bucket["scheduled_minutes"])
@@ -486,6 +494,29 @@ class AppointmentListView(APIView):
                              "filters": {key: request.query_params.get(key) for key in
                                 ("status", "service_code", "care_setting", "arrival_type", "urgency",
                                  "practitioner_id", "resource_id", "horse_id") if request.query_params.get(key)}})
+
+
+class AppointmentFollowUpListView(APIView):
+    """Branch-scoped queue for completed appointments with an outstanding due date."""
+    def get(self, request):
+        scope = _scope(request, "appointment.read")
+        with scoped_atomic(scope.organization_id, scope.branch_id):
+            rows = Appointment.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, status__in=[Appointment.Status.COMPLETED, Appointment.Status.NO_SHOW],
+                follow_up_due_at__isnull=False).select_related("horse").order_by("follow_up_due_at", "id")
+            owner = request.query_params.get("owner_id", "").strip()
+            if owner:
+                rows = rows.filter(follow_up_owner=_uuid(owner, "owner_id"))
+            if request.query_params.get("overdue", "").lower() in {"1", "true", "yes"}:
+                rows = rows.filter(follow_up_due_at__lt=timezone.now())
+            items = [{"appointment": _appointment_json(row), "horse_name": row.horse.name,
+                "due_at": row.follow_up_due_at.isoformat(),
+                "owner_id": str(row.follow_up_owner) if row.follow_up_owner else None,
+                "owner_name": ServiceMembership.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, actor_id=row.follow_up_owner, active=True).exclude(
+                        display_name="").values_list("display_name", flat=True).first() if row.follow_up_owner else None,
+                "disposition": row.completion_disposition} for row in rows[:200]]
+        return Response({"items": items, "limit": 200})
 
 
 class AppointmentConfigurationView(APIView):
@@ -508,7 +539,8 @@ class AppointmentConfigurationView(APIView):
             return Response({
                 "services": [{"id": str(row.id), "code": row.code, "display_name": row.display_name,
                     "duration_minutes": row.duration_minutes, "preparation_minutes": row.preparation_minutes,
-                    "recovery_minutes": row.recovery_minutes, "qualification_codes": row.qualification_codes,
+                    "recovery_minutes": row.recovery_minutes, "preparation_instructions": row.preparation_instructions,
+                    "qualification_codes": row.qualification_codes,
                     "required_resource_type": row.required_resource_type,
                     "assignment_approval_required": row.assignment_approval_required, "active": row.active,
                     "version": row.version} for row in services],
@@ -539,6 +571,9 @@ class AppointmentConfigurationView(APIView):
                 qualifications = request.data.get("qualification_codes", [])
                 resource_type = str(request.data.get("required_resource_type", "")).strip()
                 assignment_approval = request.data.get("assignment_approval_required", False)
+                preparation_instructions = str(request.data.get("preparation_instructions", "")).strip()
+                if len(preparation_instructions) > 4000:
+                    raise ValidationError({"preparation_instructions": "Maximum length is 4000."})
                 if not isinstance(assignment_approval, bool):
                     raise ValidationError({"assignment_approval_required": "Use true or false."})
                 if not code or len(code) > 80 or not name or len(name) > 160:
@@ -555,8 +590,10 @@ class AppointmentConfigurationView(APIView):
                     branch_id=scope.branch_id, created_by=scope.actor_id, code=code,
                     display_name=name, duration_minutes=duration, preparation_minutes=prep,
                     recovery_minutes=recovery, qualification_codes=sorted(set(item.strip() for item in qualifications)),
+                    preparation_instructions=preparation_instructions,
                     required_resource_type=resource_type[:40], assignment_approval_required=assignment_approval)
                 details = {"code": code, "display_name": name, "duration_minutes": duration,
+                    "preparation_instructions": preparation_instructions,
                     "preparation_minutes": prep, "recovery_minutes": recovery,
                     "qualification_codes": row.qualification_codes, "required_resource_type": row.required_resource_type,
                     "assignment_approval_required": row.assignment_approval_required}
@@ -628,7 +665,7 @@ class AppointmentConfigurationItemView(APIView):
             if row.version != _version(request.data):
                 return api_error(request, code="configuration_conflict", message="Configuration changed; refresh and retry.", status_code=409)
             before = {field: (getattr(row, field).isoformat() if hasattr(getattr(row, field), "isoformat") else getattr(row, field))
-                for field in ("code", "display_name", "duration_minutes", "preparation_minutes", "recovery_minutes",
+                for field in ("code", "display_name", "duration_minutes", "preparation_minutes", "recovery_minutes", "preparation_instructions",
                     "qualification_codes", "required_resource_type", "assignment_approval_required", "active",
                     "weekday", "opens_at", "closes_at", "closed", "effective_from", "effective_until") if hasattr(row, field)}
             if kind == "service":
@@ -639,6 +676,11 @@ class AppointmentConfigurationItemView(APIView):
                         if not value or len(value) > maximum:
                             raise ValidationError({field: f"Provide a non-empty value of at most {maximum} characters."})
                         updates[field] = value
+                if "preparation_instructions" in request.data:
+                    value = str(request.data["preparation_instructions"]).strip()
+                    if len(value) > 4000:
+                        raise ValidationError({"preparation_instructions": "Maximum length is 4000."})
+                    updates["preparation_instructions"] = value
                 for field in ("duration_minutes", "preparation_minutes", "recovery_minutes"):
                     if field in request.data:
                         try: updates[field] = int(request.data[field])
@@ -710,6 +752,7 @@ class AppointmentAvailabilityView(APIView):
     def get(self, request):
         scope = _scope(request, "appointment.read")
         service_code = request.query_params.get("service_code", "").strip()
+        service_codes = list(dict.fromkeys(code.strip() for code in request.query_params.get("service_codes", service_code).split(",") if code.strip()))
         try:
             days = int(request.query_params.get("days", 7))
             step = int(request.query_params.get("step_minutes", 15))
@@ -727,16 +770,30 @@ class AppointmentAvailabilityView(APIView):
         except ValueError as exc:
             raise ValidationError({"start_date": "Use YYYY-MM-DD."}) from exc
         horse_id = _uuid(request.query_params["horse_id"], "horse_id") if request.query_params.get("horse_id") else None
+        support_raw = request.query_params.get("supporting_staff_ids", "")
+        support_ids = [_uuid(item, "supporting_staff_ids") for item in support_raw.split(",") if item.strip()]
+        if len(support_ids) > 10 or len(set(support_ids)) != len(support_ids):
+            raise ValidationError({"supporting_staff_ids": "Choose at most ten unique staff IDs."})
         range_start = datetime.combine(first_day, time.min, tzinfo=zone)
         range_end = datetime.combine(first_day + timedelta(days=days), time.min, tzinfo=zone)
         with scoped_atomic(scope.organization_id, scope.branch_id):
-            service = AppointmentService.objects.filter(organization_id=scope.organization_id,
-                branch_id=scope.branch_id, code=service_code, active=True).first()
-            if service is None:
+            services = list(AppointmentService.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, code__in=service_codes, active=True))
+            services_by_code = {row.code: row for row in services}
+            if not service_codes or set(services_by_code) != set(service_codes):
                 raise ValidationError({"service_code": "Choose an active service configured for this branch."})
+            service = services_by_code[service_codes[0]]
+            resource_types = {row.required_resource_type for row in services if row.required_resource_type}
+            if len(resource_types) > 1:
+                raise ValidationError({"service_codes": "These services require different resource types and cannot share a slot."})
+            required_resource_type = next(iter(resource_types), "")
+            required_qualifications = {code for row in services for code in row.qualification_codes}
             if horse_id and not Horse.objects.filter(pk=horse_id, organization_id=scope.organization_id,
                     branch_id=scope.branch_id, merged_into__isnull=True).exists():
                 raise NotFound("Horse not found in the active branch.")
+            if support_ids and Practitioner.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, active=True, id__in=support_ids).count() != len(support_ids):
+                raise NotFound("A supporting staff member is not active in this branch.")
             hours = list(BranchWorkingHours.objects.filter(organization_id=scope.organization_id,
                 branch_id=scope.branch_id))
             if not hours:
@@ -745,12 +802,15 @@ class AppointmentAvailabilityView(APIView):
             people = list(Practitioner.objects.filter(organization_id=scope.organization_id,
                 branch_id=scope.branch_id, active=True).order_by("display_name", "id"))
             shifts = list(PractitionerShift.objects.filter(organization_id=scope.organization_id,
-                branch_id=scope.branch_id, status="SCHEDULED", starts_at__lt=range_end,
+                branch_id=scope.branch_id, status="SCHEDULED", kind="CLINIC", starts_at__lt=range_end,
                 ends_at__gt=range_start))
+            unavailable = list(PractitionerShift.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, status="SCHEDULED", kind__in=["BREAK", "LEAVE"],
+                starts_at__lt=range_end, ends_at__gt=range_start))
             qualifications = list(PractitionerQualification.objects.filter(
                 organization_id=scope.organization_id, branch_id=scope.branch_id,
                 practitioner_id__in=[person.id for person in people],
-                code__in=service.qualification_codes))
+                code__in=required_qualifications))
             resources = list(ScheduleResource.objects.filter(organization_id=scope.organization_id,
                 branch_id=scope.branch_id, active=True))
             appointments = list(Appointment.objects.filter(organization_id=scope.organization_id,
@@ -758,7 +818,7 @@ class AppointmentAvailabilityView(APIView):
                     Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
                 starts_at__lt=range_end, ends_at__gt=range_start))
             slots = []
-            length = service.duration_minutes + service.preparation_minutes + service.recovery_minutes
+            length = sum(row.duration_minutes + row.preparation_minutes + row.recovery_minutes for row in services)
             for day_offset in range(days):
                 day = first_day + timedelta(days=day_offset)
                 day_hours = [row for row in hours if row.weekday == day.weekday()
@@ -778,14 +838,22 @@ class AppointmentAvailabilityView(APIView):
                     end = start + timedelta(minutes=length)
                     if start < range_start or start >= range_end:
                         cursor += step; continue
+                    if any(not any(row.practitioner_id == staff_id and row.starts_at <= start and row.ends_at >= end for row in shifts)
+                           or any(row.practitioner_id == staff_id and row.starts_at < end and row.ends_at > start for row in unavailable)
+                           for staff_id in support_ids):
+                        cursor += step; continue
                     eligible = []
                     for person in people:
+                        if person.id in support_ids:
+                            continue
                         on_duty = any(row.practitioner_id == person.id and row.starts_at <= start and row.ends_at >= end for row in shifts)
                         if not on_duty:
                             continue
+                        if any(row.practitioner_id == person.id and row.starts_at < end and row.ends_at > start for row in unavailable):
+                            continue
                         codes = {row.code for row in qualifications if row.practitioner_id == person.id
                             and row.valid_from <= start and (row.valid_until is None or row.valid_until >= end)}
-                        if not set(service.qualification_codes).issubset(codes):
+                        if not required_qualifications.issubset(codes):
                             continue
                         candidate_warnings = []
                         for booked in appointments:
@@ -796,36 +864,43 @@ class AppointmentAvailabilityView(APIView):
                                 kinds.append("horse")
                             if booked.practitioner_id == person.id:
                                 kinds.append("practitioner")
+                            if support_ids and (str(booked.practitioner_id) in {str(item) for item in support_ids}
+                                or set(booked.supporting_staff_ids or []).intersection({str(item) for item in support_ids})
+                                or str(person.id) in {str(item) for item in (booked.supporting_staff_ids or [])}):
+                                kinds.append("supporting_staff")
                             if kinds:
                                 candidate_warnings.append({"appointment_id": str(booked.id), "conflict_types": kinds,
                                     "status": booked.status, "starts_at": booked.starts_at.isoformat(),
                                     "ends_at": booked.ends_at.isoformat()})
                         workload = sum(1 for row in appointments if row.practitioner_id == person.id
                             and row.starts_at.astimezone(zone).date() == start.date())
+                        if candidate_warnings:
+                            continue
                         eligible.append({"id": str(person.id), "display_name": person.display_name,
-                            "recommendation_reasons": ["qualified", "on roster"] + (["conflict warning"] if candidate_warnings else ["no practitioner or horse conflict"]),
-                            "conflict_warnings": candidate_warnings,
+                            "recommendation_reasons": ["qualified", "on clinic shift", "no active overlap"],
+                            "conflict_warnings": [],
                             "appointments_that_day": workload})
                     eligible.sort(key=lambda row: (row["appointments_that_day"], row["display_name"].casefold()))
                     available_resources = []
                     for row in resources:
-                        if service.required_resource_type and row.resource_type != service.required_resource_type:
+                        if required_resource_type and row.resource_type != required_resource_type:
                             continue
                         resource_warnings = [{"appointment_id": str(item.id), "conflict_types": ["resource"],
                             "status": item.status, "starts_at": item.starts_at.isoformat(), "ends_at": item.ends_at.isoformat()}
                             for item in appointments if item.resource_id == row.id and item.starts_at < end and item.ends_at > start]
-                        available_resources.append({"id": str(row.id), "name": row.name,
-                            "resource_type": row.resource_type, "conflict_warnings": resource_warnings})
-                    if eligible and (not service.required_resource_type or available_resources):
+                        if not resource_warnings:
+                            available_resources.append({"id": str(row.id), "name": row.name,
+                                "resource_type": row.resource_type, "conflict_warnings": []})
+                    if eligible and (not required_resource_type or available_resources):
                         slots.append({"starts_at": start.isoformat(), "ends_at": end.isoformat(),
-                            "service_code": service.code, "practitioners": eligible,
+                            "service_code": service.code, "service_codes": service_codes, "practitioners": eligible,
                             "resources": available_resources,
                             "has_conflict_warnings": any(row["conflict_warnings"] for row in eligible)
                                 or any(row["conflict_warnings"] for row in available_resources)})
                     cursor += step
             return Response({"items": slots, "timezone": str(zone), "step_minutes": step,
-                "duration_minutes": length, "service_code": service.code,
-                "note": "Branch hours, roster, qualifications, and resource types are validated. Conflicts are warnings and do not block booking. Travel, supervision, and continuity rules are not configured."})
+                "duration_minutes": length, "service_code": service.code, "service_codes": service_codes,
+                "note": "Branch hours, clinic shifts, breaks, leave, qualifications, resources and hard overlaps are checked. Travel, supervision, and continuity rules are not configured."})
 
 
 LEAD_STATUSES = {value for value, _label in Lead.Status.choices}
@@ -843,14 +918,29 @@ def _lead_json(row):
     intake_rows = list(row.reception_tasks.order_by("created_at", "id"))
     appointments = list(row.appointments.order_by("starts_at", "id"))
     now = timezone.now()
+    latest_appointment = max(appointments, key=lambda item: (item.updated_at, str(item.id)), default=None)
+    attendance_status = ("ARRIVED" if any(item.status in {Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS}
+        for item in appointments) else latest_appointment.status if latest_appointment else "NOT_SCHEDULED")
+    assigned_name = ServiceMembership.objects.filter(organization_id=row.organization_id,
+        branch_id=row.branch_id, actor_id=row.assigned_to, active=True).exclude(display_name="").values_list("display_name", flat=True).first() if row.assigned_to else None
+    branch_name = BranchProfile.objects.filter(organization_id=row.organization_id,
+        branch_id=row.branch_id).values_list("display_name", flat=True).first()
     return {
-        "id": str(row.id), "source": row.source, "request_type": row.request_type, "status": row.status,
+        "id": str(row.id), "organization_id": str(row.organization_id), "branch_id": str(row.branch_id),
+        "branch_name": branch_name,
+        "source": row.source, "request_type": row.request_type, "status": row.status,
         "contact_name": row.contact_name, "phone": row.phone,
         "requested_service": row.requested_service, "summary": row.summary,
         "requested_at": row.requested_at.isoformat() if row.requested_at else None,
         "horse_id": str(row.horse_id) if row.horse_id else None,
+        "horse_name": row.horse.name if row.horse_id else None,
         "assigned_to": str(row.assigned_to) if row.assigned_to else None,
+        "assigned_to_name": assigned_name,
         "closure_reason": row.closure_reason, "version": row.version,
+        "attendance_status": attendance_status,
+        "follow_up_status": "OVERDUE" if latest_contact and latest_contact.next_contact_at and latest_contact.next_contact_at < now else
+            "SCHEDULED" if latest_contact and latest_contact.next_contact_at else "NONE",
+        "age_hours": max(0, int((now - row.created_at).total_seconds() // 3600)),
         "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
         "intake_ids": [str(task.id) for task in intake_rows],
         "intakes": [{"id": str(task.id), "source": task.source, "status": task.status,
@@ -872,12 +962,15 @@ def _lead_json(row):
 
 
 def _lead_activity_json(row):
+    actor_name = ServiceMembership.objects.filter(organization_id=row.organization_id,
+        branch_id=row.branch_id, actor_id=row.actor_id, active=True).exclude(display_name="").values_list("display_name", flat=True).first() if row.actor_id else None
     return {
         "id": str(row.id), "kind": row.kind, "channel": row.channel,
         "outcome": row.outcome, "notes": row.notes, "next_action": row.next_action,
         "next_contact_at": row.next_contact_at.isoformat() if row.next_contact_at else None,
         "from_status": row.from_status, "to_status": row.to_status,
         "details": row.details, "actor_id": str(row.actor_id) if row.actor_id else None,
+        "actor_name": actor_name,
         "occurred_at": row.occurred_at.isoformat(),
     }
 
@@ -1004,7 +1097,11 @@ class LeadAssigneeListView(APIView):
             for row in memberships:
                 if "lead.read" not in (row.permissions or []):
                     continue
-                unique.setdefault(str(row.actor_id), {"actor_id": str(row.actor_id), "roles": []})["roles"].append(row.role)
+                entry = unique.setdefault(str(row.actor_id), {"actor_id": str(row.actor_id),
+                    "display_name": row.display_name, "roles": []})
+                if not entry["display_name"] and row.display_name:
+                    entry["display_name"] = row.display_name
+                entry["roles"].append(row.role)
         return Response({"items": list(unique.values())})
 
 
@@ -1012,7 +1109,7 @@ class LeadUpdateView(APIView):
     def patch(self, request, lead_id):
         scope = _scope(request, "lead.update")
         data = request.data
-        allowed = {"status", "contact_name", "phone", "requested_service", "summary", "horse_id", "closure_reason", "request_type", "assigned_to"}
+        allowed = {"status", "reason", "contact_name", "phone", "requested_service", "summary", "horse_id", "closure_reason", "request_type", "assigned_to"}
         if set(data.keys()) - allowed - {"expected_version"}:
             raise ValidationError({"detail": "Unsupported lead fields were supplied."})
         if "expected_version" not in data or type(data.get("expected_version")) is not int:
@@ -1067,6 +1164,11 @@ class LeadUpdateView(APIView):
                 status_value = str(data["status"])
                 if status_value not in LEAD_MANUAL_STATUSES:
                     raise ValidationError({"status": "This status is recorded by appointment or visit workflow, or awaits an approved closure rule."})
+                status_reason = str(data.get("reason", "")).strip()
+                if status_value != old_status and not status_reason:
+                    raise ValidationError({"reason": "Enter a reason for every lead status change."})
+                if len(status_reason) > 1000:
+                    raise ValidationError({"reason": "Maximum length is 1000."})
                 closure_reason = str(data.get("closure_reason", row.closure_reason)).strip()
                 if status_value == Lead.Status.CLOSED and not closure_reason:
                     raise ValidationError({"closure_reason": "Enter a reason when closing a lead."})
@@ -1081,11 +1183,13 @@ class LeadUpdateView(APIView):
                 kind="assigned" if "assigned_to" in changed else ("status_changed" if row.status != old_status else "updated"),
                 from_status=old_status if row.status != old_status else "",
                 to_status=row.status if row.status != old_status else "",
-                details={"changed_fields": changed})
+                details={"changed_fields": changed,
+                         "reason": str(data.get("reason", "")).strip() if row.status != old_status else ""})
             AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
                 actor_id=scope.actor_id, action="lead.updated", aggregate_type="lead", aggregate_id=row.id,
                 aggregate_version=row.version, correlation_id=row.id,
-                details={"changed_fields": changed, "from_status": old_status, "to_status": row.status})
+                details={"changed_fields": changed, "from_status": old_status, "to_status": row.status,
+                         "reason": str(data.get("reason", "")).strip() if row.status != old_status else ""})
             result = _lead_json(row)
         return Response(result)
 
@@ -1188,7 +1292,7 @@ class RosterReadView(APIView):
                 "active": row.active} for row in people],
                 "shifts": [{"id": str(row.id), "practitioner_id": str(row.practitioner_id),
                     "starts_at": row.starts_at.isoformat(), "ends_at": row.ends_at.isoformat(),
-                    "status": row.status} for row in shifts.order_by("starts_at", "id")[:500]],
+                    "status": row.status, "kind": row.kind} for row in shifts.order_by("starts_at", "id")[:500]],
                 "qualifications": [{"practitioner_id": str(row.practitioner_id), "code": row.code,
                     "valid_from": row.valid_from.isoformat(),
                     "valid_until": row.valid_until.isoformat() if row.valid_until else None}
@@ -1269,11 +1373,14 @@ class RosterEntryCreateView(APIView):
                 starts_at, ends_at = aware("starts_at"), aware("ends_at")
                 if ends_at <= starts_at:
                     raise ValidationError({"ends_at": "Must be later than the start."})
+                shift_kind = str(request.data.get("shift_kind", "CLINIC")).strip().upper()
+                if shift_kind not in {"CLINIC", "BREAK", "LEAVE", "ON_CALL", "FIELD_DUTY"}:
+                    raise ValidationError({"shift_kind": "Choose clinic, break, leave, on-call or field duty."})
                 row = PractitionerShift.objects.create(organization_id=scope.organization_id,
                     branch_id=scope.branch_id, created_by=scope.actor_id, practitioner=person,
-                    starts_at=starts_at, ends_at=ends_at)
+                    starts_at=starts_at, ends_at=ends_at, kind=shift_kind)
                 action, kind_name, aggregate = "roster.shift.created", "shift", row
-                details = {"practitioner_id": str(person.id), "starts_at": starts_at.isoformat(),
+                details = {"practitioner_id": str(person.id), "kind": shift_kind, "starts_at": starts_at.isoformat(),
                            "ends_at": ends_at.isoformat()}
             else:
                 raise ValidationError({"kind": "Choose qualification or shift."})
@@ -1281,5 +1388,31 @@ class RosterEntryCreateView(APIView):
                 actor_id=scope.actor_id, action=action, aggregate_type=f"practitioner_{kind_name}",
                 aggregate_id=aggregate.id, aggregate_version=aggregate.version,
                 correlation_id=aggregate.id, details=details)
+            impacted_appointments = []
+            if kind == "shift":
+                candidates = Appointment.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id,
+                    status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
+                        Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
+                    starts_at__lt=ends_at, ends_at__gt=starts_at).select_related("practitioner").order_by("starts_at", "id")[:200]
+                impacted_appointments = [item for item in candidates if item.practitioner_id == person.id
+                    or str(person.id) in {str(value) for value in (item.supporting_staff_ids or [])}][:100]
+            elif kind == "qualification":
+                candidates = Appointment.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, practitioner=person,
+                    status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
+                        Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
+                    starts_at__gte=valid_from)
+                if valid_until:
+                    candidates = candidates.filter(ends_at__lte=valid_until)
+                service_rules = list(AppointmentService.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, active=True).only("code", "qualification_codes"))
+                for appointment in candidates.order_by("starts_at", "id")[:200]:
+                    service_codes = appointment.service_codes or [appointment.service_code]
+                    if any(rule.code in service_codes and code in (rule.qualification_codes or []) for rule in service_rules):
+                        impacted_appointments.append(appointment)
         return Response({"id": str(row.id), "practitioner_id": str(person.id), "kind": kind,
-                         "details": details}, status=201)
+                         "details": details, "impacted_appointments": [{"id": str(item.id),
+                            "reference_number": f"APT-{item.id.hex[:12].upper()}", "status": item.status,
+                            "starts_at": item.starts_at.isoformat(), "ends_at": item.ends_at.isoformat()}
+                            for item in impacted_appointments]}, status=201)

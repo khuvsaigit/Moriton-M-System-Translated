@@ -15,10 +15,10 @@ The Clinical service has a provider-neutral server-side session bridge. Mock log
 The primary R1–R3 UI is now embedded in the original shell at `index.html`.
 Connect the separate, short-lived Clinical API session from the dashboard, then
 open the existing **Horse registration** page. Its existing form submits horse,
-owner/representative/payer roles, reception history and a server-numbered visit
-atomically to `POST /api/v1/registration-intakes`; it no longer writes those
-registration records to Firebase. The saved visit appears in the existing
-**Waiting room** page. The existing **Scheduled visits** page hosts API-backed
+owner/representative/payer/trainer roles and reception history atomically to
+`POST /api/v1/registration-intakes`; registration does not create a visit.
+Create a visit separately when the customer arrives. The existing
+**Waiting room** page shows created visits. The existing **Scheduled visits** page hosts API-backed
 appointments and roster views, while **History** hosts the scoped audit search.
 Branch profile is part of the original dashboard. Contact candidates are
 searched through the API and must be selected by staff. The original TEST/Firebase
@@ -40,16 +40,37 @@ Run migrations before opening the workbench. Branch profiles are labels for the
 session's already-authorized branch; creating or updating one requires the
 server-side `branch.manage` permission. They do not grant membership, switch
 scope or create a new operational branch. Contact, party and appointment
-cancel/reschedule writes require both `DEBUG=1` and explicit local auth opt-in;
-they are unavailable in staging/production while client rules are pending.
-Rescheduling the local prototype clears confirmation and returns it to
-`REQUESTED`; the client must approve the production transition policy. Roster
-entries are local-only and service-specific qualification enforcement is not
-enabled until the client approves the qualification matrix. Registry
-numbering, microchip enforcement, master-data ownership, merges, consent rules,
-and workload calculations are not finalized here. Call24 CSV preview/import UI
-and live Messenger connectivity remain pending the approved CSV dictionary and
-an authenticated Integrations-service session.
+scope or create a new operational branch. Appointment service eligibility,
+branch hours, shifts, qualification codes, configured resources and hard
+overlaps are checked on the server. Multi-service bookings reserve the sum of
+each service duration and its preparation/recovery buffers. Roster entries
+support clinic, break, leave, on-call and field-duty types. The default
+no-show grace period is 15 minutes and the default follow-up due time is 24
+hours; both are configurable through environment settings.
+
+Migration `0030` normalizes existing microchip identifiers where the normalized
+value is not already in use; `0031` adds staff display names; `0032` adds roster
+entry types; `0033` adds service bundles and appointment details; and `0034`
+adds cancellation requester and outcome fields. Run the normal Django migration
+command after deploying this release.
+
+The application queues audited, provider-neutral notification, emergency
+on-call and optional Calendly synchronization intents in the outbox. This does
+not deliver messages or synchronize Calendly: production transport credentials,
+customer contact resolution, Calendly account/event mapping, webhook trust,
+retry and reconciliation policy still need Moriton configuration. Set
+`CALENDLY_SYNC_ENABLED=1` only after a worker and adapter are configured; the
+default is disabled. Emergency after-hours bookings and capacity overrides,
+supervision, field travel, continuity ranking and workload thresholds remain
+disabled pending approved rules. Registration microchip duplicate candidates
+are shown for staff review and are never auto-merged.
+
+Appointment cancellation and rescheduling require reasons; cancellation also
+records the requester and outcome. Rescheduling clears confirmation and
+requires a fresh confirmation. Follow-up work is available through the
+branch-scoped appointment follow-up queue. Named staff appears only when a
+display name has been supplied to the membership provisioning/update command;
+otherwise the API can return only the actor ID.
 Lead management uses separate permissions: `lead.read` views leads and their
 timelines; `lead.create` creates a customer journey; `lead.update` changes lead
 fields/status or links another intake; and `lead.activity.create` records a
@@ -62,9 +83,9 @@ recorded reason. `lead.assign` allows assignment only to an active branch member
 with `lead.read`. Appointment confirmation and arrival update linked lead status
 and append lead history. Reception match suggestions are exact candidate hints;
 staff must confirm identity and no record is linked or merged by the suggestion
-endpoint.
-The Call24 operator form uses the dedicated `call24.intake.create` action. A
-Call24-only session needs no appointment, horse, clinical or report permissions.
+endpoint. Intake review labels distinguish possible repeats, corrections,
+cancellations, general enquiries and unrelated enquiries; these labels are
+audited and do not merge or mutate related records.
 Raw audit API access requires `audit.read` in the current organization/branch.
 Cryptographic service assertion verification remains gated by the approved
 algorithm/key/rotation ADR; no production trust scheme was enabled.

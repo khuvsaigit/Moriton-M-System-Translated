@@ -20,6 +20,7 @@ class Command(BaseCommand):
                             help="Must match the scope already attached to this Cognito subject.")
         parser.add_argument("--permission", action="append", required=True,
                             help="Repeat for each explicitly approved permission.")
+        parser.add_argument("--display-name", help="Optional staff name for branch queues; does not alter permissions.")
 
     def handle(self, *args, **options):
         issuer = options["issuer"].rstrip("/")
@@ -61,7 +62,9 @@ class Command(BaseCommand):
             if membership.valid_until is not None and membership.valid_until <= timezone.now():
                 raise CommandError("The existing membership is expired; correct it through the approved access process.")
 
-            if sorted(membership.permissions) == permissions:
+            display_name = options.get("display_name")
+            display_name = str(display_name).strip()[:200] if display_name is not None else membership.display_name
+            if sorted(membership.permissions) == permissions and display_name == membership.display_name:
                 self.stdout.write(self.style.SUCCESS(
                     f"Permissions already match for actor {membership.actor_id}; no update was needed."
                 ))
@@ -69,7 +72,8 @@ class Command(BaseCommand):
 
             membership.permissions = permissions
             membership.policy_version += 1
-            membership.save(update_fields=["permissions", "policy_version", "updated_at"])
+            membership.display_name = display_name
+            membership.save(update_fields=["permissions", "policy_version", "display_name", "updated_at"])
 
         self.stdout.write(self.style.SUCCESS(
             f"Updated permissions for existing actor {membership.actor_id}; "

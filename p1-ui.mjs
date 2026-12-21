@@ -229,9 +229,11 @@ function initialize() {
     return b;
   }
   function options(select, rows, label, value = (row) => row.id) {
-    const prior = select.value; select.replaceChildren(new Option('Select a record', ''));
+    const prior = select.multiple ? [...select.selectedOptions].map((item) => item.value) : [select.value];
+    select.replaceChildren(new Option('Select a record', ''));
     rows.forEach((row) => select.add(new Option(label(row), value(row))));
-    if (rows.some((row) => value(row) === prior)) select.value = prior;
+    if (select.multiple) [...select.options].forEach((option) => { option.selected = prior.includes(option.value); });
+    else if (prior[0] && rows.some((row) => value(row) === prior[0])) select.value = prior[0];
   }
   function configureMenus() {
     for (const id of ['p1-nav-heading', 'p1-nav-list', 'p1-drawer-heading', 'p1-drawer-list', 'p1-mobile-nav']) $(id).hidden = true;
@@ -1331,7 +1333,7 @@ function initialize() {
       return [`${slot.starts_at} – ${slot.ends_at}${slot.has_conflict_warnings ? ' · warning' : ''}`, slot.practitioners.map((row) => `${row.display_name} (${row.appointments_that_day} bookings)${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', '), slot.resources.map((row) => `${row.name} · ${row.resource_type}${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', ') || 'No resource required', use];
     }));
     $('appointment-slot-status').textContent = result.items.length
-      ? `${result.items.length} eligible slots found. Times are ${result.timezone}; ${result.duration_minutes}-minute bookings including configured buffers. Conflict warnings do not block booking.`
+      ? `${result.items.length} eligible slots found. Times are ${result.timezone}; ${result.duration_minutes}-minute bookings including configured buffers. Current hard overlaps are excluded and rechecked when you request or confirm the booking.`
       : (result.message || 'No valid slots found in this date range.');
   }));
   $('call-intake-form').addEventListener('submit', (event) => {

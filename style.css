@@ -1596,7 +1596,7 @@ tbody tr:hover { background: #fafbfd; }
 .lead-workflow-step .wb-form-actions .btn { margin:0; }
 .lead-workflow-step .wb-table-wrap.scroll { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
 .lead-workflow-step .wb-table-wrap.scroll table { table-layout:fixed; width:100%; }
-#lead-records.scroll table { min-width:1580px; }
+#lead-records.scroll table { width:2455px; min-width:2455px; table-layout:fixed; }
 #lead-records th, #lead-records td { white-space:normal; vertical-align:middle; overflow-wrap:anywhere; }
 #lead-records th:nth-child(1), #lead-records td:nth-child(1) { width:230px; }
 #lead-records th:nth-child(2), #lead-records td:nth-child(2) { width:100px; }
@@ -1607,6 +1607,18 @@ tbody tr:hover { background: #fafbfd; }
 #lead-records th:nth-child(7), #lead-records td:nth-child(7) { width:245px; }
 #lead-records th:nth-child(8), #lead-records td:nth-child(8) { width:170px; }
 #lead-records th:nth-child(9), #lead-records td:nth-child(9) { width:260px; }
+#lead-records th:nth-child(10), #lead-records td:nth-child(10) { width:170px; }
+#lead-records th:nth-child(11), #lead-records td:nth-child(11) { width:170px; }
+#lead-records th:last-child, #lead-records td:last-child {
+  width:420px;
+  min-width:420px;
+  position:sticky;
+  right:0;
+  z-index:2;
+  background:var(--card,#fff);
+  box-shadow:-6px 0 10px rgba(0,0,0,.07);
+}
+#lead-records thead th:last-child { z-index:3; }
 #reception-intake-records.scroll table { min-width:1120px; }
 #reception-intake-records th, #reception-intake-records td { white-space:normal; vertical-align:middle; overflow-wrap:anywhere; }
 #reception-intake-records th:last-child, #reception-intake-records td:last-child { width:250px; }

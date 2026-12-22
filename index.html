@@ -1665,7 +1665,7 @@
         <div class="ph"><div class="ph-l"><div class="ph-title">Appointments and roster</div>
           <div class="ph-sub">Review the schedule, appointment state, practitioner qualifications and recorded shifts.</div></div></div>
         <div class="card wb-warning"><div class="ch">Prototype behavior</div>
-          <p>Read windows are limited to 31 days. Service duration, branch hours, shifts, configured qualifications and required resources are checked by the server. Overlapping horse, veterinarian and room/equipment bookings are blocked. Rescheduling requires a reason and returns that appointment to Requested for fresh confirmation; Calendly synchronization is not configured.</p></div>
+          <p>Phase 1 bookings are entered by authorized M-system staff. Service duration, branch hours, shifts, qualifications and required resources are checked by the server. Hard overlaps are blocked. Rescheduling requires a reason and returns the appointment to Requested for fresh confirmation. Customer self-booking and external calendar sync are not part of Phase 1.</p></div>
         <div id="schedule-status" class="p1-api-status" role="status" aria-live="polite"></div>
         <div class="card"><div class="ch">Schedule window</div>
           <form id="window-form" class="fg r2 wb-form"><div class="fld"><label>Calendar view</label><select class="inp" id="calendar-view"><option value="custom">Custom window</option><option value="day">Day</option><option value="week">Week</option><option value="month">Month</option></select></div>
@@ -1698,6 +1698,7 @@
               <div class="fld"><label>Room / resource</label><select class="inp" id="appointment-resource" name="resource_id"><option value="">No resource selected</option></select></div>
               <div class="fld"><label>Start</label><input class="inp" name="starts_at" type="datetime-local" required></div>
               <div class="fld"><label>End</label><input class="inp" name="ends_at" type="datetime-local" required></div>
+              <p class="muted">Phase 1 bookings are entered by authorized staff. The on-duty veterinarian can enter an urgent night surgery directly when the service is configured as surgery, an on-call shift covers the veterinarian, and the account has the emergency night surgery permission. The valid-slot finder shows regular branch hours.</p>
               <div class="fld"><label>Reason for visit</label><textarea class="inp" name="reason" maxlength="4000" rows="2"></textarea></div>
               <div class="fld"><label>Preparation or operational notes</label><textarea class="inp" name="notes" maxlength="4000" rows="2"></textarea></div>
               <div class="fld"><label>Preparation instructions</label><textarea class="inp" name="preparation_instructions" maxlength="4000" rows="2"></textarea></div>

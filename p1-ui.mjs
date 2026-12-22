@@ -228,6 +228,53 @@ function initialize() {
     b.addEventListener('click', () => run(async () => { b.disabled = true; try { await action(); } finally { b.disabled = false; } }));
     return b;
   }
+  function actionDialog(title, fields, submitLabel = 'Save') {
+    return new Promise((resolve) => {
+      const dialog = element('dialog'); dialog.className = 'p1-action-dialog';
+      const formNode = element('form'); formNode.className = 'p1-action-dialog-form';
+      formNode.noValidate = false;
+      formNode.append(element('h2', title));
+      const controls = new Map();
+      for (const field of fields) {
+        const wrapper = element('div'); wrapper.className = 'fld';
+        wrapper.append(element('label', field.label));
+        let control;
+        if (field.type === 'select') {
+          control = element('select'); control.className = 'inp';
+          for (const option of field.options || []) control.add(new Option(option.label, option.value));
+        } else if (field.type === 'textarea') {
+          control = element('textarea'); control.className = 'inp'; control.rows = field.rows || 3;
+        } else {
+          control = element('input'); control.className = 'inp'; control.type = field.type || 'text';
+        }
+        control.name = field.name; control.value = field.value ?? '';
+        control.required = Boolean(field.required);
+        if (field.maxLength) control.maxLength = field.maxLength;
+        if (field.placeholder) control.placeholder = field.placeholder;
+        if (field.help) wrapper.append(control, element('small', field.help)); else wrapper.append(control);
+        controls.set(field.name, control); formNode.append(wrapper);
+      }
+      const actions = element('div'); actions.className = 'p1-action-dialog-actions';
+      const cancel = element('button', 'Cancel'); cancel.type = 'button'; cancel.className = 'btn';
+      const submit = element('button', submitLabel); submit.type = 'submit'; submit.className = 'btn btn-p';
+      actions.append(cancel, submit); formNode.append(actions); dialog.append(formNode);
+      let settled = false;
+      const finish = (value) => { if (settled) return; settled = true; resolve(value); dialog.close(); dialog.remove(); };
+      cancel.addEventListener('click', () => finish(null));
+      dialog.addEventListener('cancel', (event) => { event.preventDefault(); finish(null); });
+      formNode.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!formNode.reportValidity()) return;
+        finish(Object.fromEntries([...controls].map(([name, control]) => [name, control.value.trim()])));
+      });
+      document.body.append(dialog); dialog.showModal(); controls.values().next().value?.focus();
+    });
+  }
+  async function confirmDialog(title, promptText, submitLabel = 'Confirm') {
+    const result = await actionDialog(title, [{ name: 'confirm', label: promptText, type: 'select', required: true,
+      options: [{ value: '', label: 'Choose…' }, { value: 'yes', label: 'Yes, continue' }] }], submitLabel);
+    return result?.confirm === 'yes';
+  }
   function options(select, rows, label, value = (row) => row.id) {
     const prior = select.multiple ? [...select.selectedOptions].map((item) => item.value) : [select.value];
     select.replaceChildren(new Option('Select a record', ''));
@@ -407,19 +454,22 @@ function initialize() {
         const actions = element('div'); actions.className = 'actions';
         if (can('roster.manage')) {
           actions.append(button('Edit', async () => {
-            const display_name = window.prompt('Service name', row.display_name); if (display_name === null) return;
-            const duration_minutes = window.prompt('Duration (minutes)', row.duration_minutes); if (duration_minutes === null) return;
-            const preparation_minutes = window.prompt('Preparation buffer (minutes)', row.preparation_minutes); if (preparation_minutes === null) return;
-            const recovery_minutes = window.prompt('Recovery buffer (minutes)', row.recovery_minutes); if (recovery_minutes === null) return;
-            const preparation_instructions = window.prompt('Preparation instructions', row.preparation_instructions || ''); if (preparation_instructions === null) return;
-            const qualification_codes = window.prompt('Required qualification codes, comma separated', row.qualification_codes.join(',')); if (qualification_codes === null) return;
-            const required_resource_type = window.prompt('Required resource type (blank for none)', row.required_resource_type); if (required_resource_type === null) return;
+            const answers = await actionDialog('Edit service booking rules', [
+              { name: 'display_name', label: 'Service name', value: row.display_name, required: true, maxLength: 160 },
+              { name: 'duration_minutes', label: 'Duration (minutes)', type: 'number', value: row.duration_minutes, required: true },
+              { name: 'preparation_minutes', label: 'Preparation buffer (minutes)', type: 'number', value: row.preparation_minutes, required: true },
+              { name: 'recovery_minutes', label: 'Recovery buffer (minutes)', type: 'number', value: row.recovery_minutes, required: true },
+              { name: 'preparation_instructions', label: 'Preparation instructions', type: 'textarea', value: row.preparation_instructions || '' },
+              { name: 'qualification_codes', label: 'Required qualification codes (comma separated)', value: row.qualification_codes.join(',') },
+              { name: 'required_resource_type', label: 'Required resource type (blank for none)', value: row.required_resource_type || '' },
+            ], 'Save rules');
+            if (!answers) return;
             await client.request(`/api/v1/appointment-configuration/service/${row.id}`, { method: 'PATCH', body: {
-              expected_version: row.version, display_name, duration_minutes: Number(duration_minutes),
-              preparation_minutes: Number(preparation_minutes), recovery_minutes: Number(recovery_minutes),
-              preparation_instructions,
-              qualification_codes: qualification_codes.split(',').map((item) => item.trim()).filter(Boolean),
-              required_resource_type,
+              expected_version: row.version, display_name: answers.display_name, duration_minutes: Number(answers.duration_minutes),
+              preparation_minutes: Number(answers.preparation_minutes), recovery_minutes: Number(answers.recovery_minutes),
+              preparation_instructions: answers.preparation_instructions,
+              qualification_codes: answers.qualification_codes.split(',').map((item) => item.trim()).filter(Boolean),
+              required_resource_type: answers.required_resource_type,
             } }); await loadSchedule(); message('Service rules updated and audited.');
           }));
           actions.append(button(row.active ? 'Deactivate' : 'Activate', async () => {
@@ -432,9 +482,11 @@ function initialize() {
       config.working_hours.forEach((row) => {
         const actions = element('div'); actions.className = 'actions';
         if (can('roster.manage')) actions.append(button('Set effective end', async () => {
-          const effective_until = window.prompt('Last date this rule applies (YYYY-MM-DD)', row.effective_until || '');
-          if (effective_until === null) return;
-          await client.request(`/api/v1/appointment-configuration/working-hours/${row.id}`, { method: 'PATCH', body: { effective_until, expected_version: row.version } });
+          const answers = await actionDialog('Set working-hours end date', [
+            { name: 'effective_until', label: 'Last date this rule applies', type: 'date', value: row.effective_until || '', required: true },
+          ]);
+          if (!answers) return;
+          await client.request(`/api/v1/appointment-configuration/working-hours/${row.id}`, { method: 'PATCH', body: { effective_until: answers.effective_until, expected_version: row.version } });
           await loadSchedule(); message('Working-hours effective date updated and audited.');
         }));
         configRows.push(['Hours', `${['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][row.weekday]} · ${row.closed ? 'Closed' : `${row.opens_at}–${row.closes_at}`} · ${row.effective_from || 'always'} to ${row.effective_until || 'open-ended'}`, `${row.version}`, actions]);
@@ -447,26 +499,48 @@ function initialize() {
       if (result.workload?.length) $('schedule-status').textContent = `Workload in selected window: ${result.workload.map((row) => `${row.practitioner_name || row.practitioner_id} ${row.appointments} appointments / ${row.scheduled_minutes} min${row.remaining_shift_minutes === null ? '' : ` / ${row.remaining_shift_minutes} shift min left`}${row.over_capacity ? ' OVER CAPACITY' : ''}`).join(' · ')}`;
       table('appointment-records', ['Reference', 'Horse', 'Service / setting', 'Owner / presenter / vet / support', 'Window', 'Status/version', 'Conflict warnings', 'Sync', 'Actions'], result.items.map((row) => {
         const actions = element('div'); actions.className = 'actions';
+        const warningLabel = (warning) => {
+          const labels = { horse: 'horse overlap', practitioner: 'vet overlap', resource: 'room/equipment overlap',
+            supporting_staff: 'supporting staff overlap', owner_overlap: 'owner overlap', field_travel: 'field travel buffer', workload: 'daily workload above default 8-hour soft limit' };
+          const description = (warning.conflict_types || []).map((kind) => labels[kind] || kind).join(', ');
+          return `${description}${warning.appointment_id ? ` with ${warning.appointment_id.slice(0, 8)}` : ''}`;
+        };
         const mutate = (action) => async () => {
           const body = { action, expected_version: row.version };
           if (['cancel', 'reschedule'].includes(action)) { body.reason = $('change-reason').value.trim(); if (!body.reason) throw new Error('Enter a reason for this change.'); }
           if (action === 'cancel') {
-            body.requester = window.prompt('Who requested cancellation? (customer or staff name)')?.trim() || '';
-            if (!body.requester) throw new Error('Enter who requested cancellation.');
-            body.outcome = window.prompt('Outcome: CANCELLED or CLOSED_NOT_PROCEEDING', 'CANCELLED')?.trim().toUpperCase() || '';
-            if (!['CANCELLED', 'CLOSED_NOT_PROCEEDING'].includes(body.outcome)) throw new Error('Choose CANCELLED or CLOSED_NOT_PROCEEDING.');
+            const answers = await actionDialog('Cancel appointment', [
+              { name: 'requester', label: 'Who requested cancellation?', required: true, maxLength: 200 },
+              { name: 'outcome', label: 'Cancellation outcome', type: 'select', required: true,
+                options: [{ value: 'CANCELLED', label: 'Cancelled; follow-up required' },
+                  { value: 'CLOSED_NOT_PROCEEDING', label: 'Closed — not proceeding' }] },
+            ], 'Cancel appointment');
+            if (!answers) return;
+            body.requester = answers.requester; body.outcome = answers.outcome;
           }
           if (action === 'reschedule') { body.starts_at = iso($('new-start').value); body.ends_at = iso($('new-end').value); }
           if (action === 'complete') {
-            body.disposition = window.prompt('Outcome: NO_FOLLOW_UP, CONTACT_REQUIRED, APPOINTMENT_REQUIRED, INPATIENT, or REFERRED')?.trim() || '';
-            if (!body.disposition) throw new Error('Choose an outcome before completing the appointment.');
-            body.notes = window.prompt('Completion notes (optional)') || '';
+            const answers = await actionDialog('Complete visit', [
+              { name: 'disposition', label: 'Visit outcome', type: 'select', required: true,
+                options: [{ value: '', label: 'Choose an outcome…' }, { value: 'NO_FOLLOW_UP', label: 'Complete; no follow-up' },
+                  { value: 'CONTACT_REQUIRED', label: 'Contact required' }, { value: 'APPOINTMENT_REQUIRED', label: 'Appointment required' },
+                  { value: 'INPATIENT', label: 'Inpatient admission' }, { value: 'REFERRED', label: 'Referred elsewhere' }] },
+              { name: 'notes', label: 'Completion notes', type: 'textarea', maxLength: 4000 },
+              { name: 'follow_up_due_at', label: 'Follow-up due (only for contact/appointment required)',
+                placeholder: '2026-12-26T10:00:00+08:00', help: 'Enter an ISO timestamp with a UTC offset when follow-up is required.' },
+            ], 'Complete visit');
+            if (!answers) return;
+            body.disposition = answers.disposition; body.notes = answers.notes;
             if (['CONTACT_REQUIRED', 'APPOINTMENT_REQUIRED'].includes(body.disposition)) {
-              body.follow_up_due_at = window.prompt('Follow-up due date/time with UTC offset (for example 2026-12-18T10:00:00+08:00)')?.trim() || '';
-              if (!body.follow_up_due_at) throw new Error('A follow-up due date is required for this outcome.');
+              if (!answers.follow_up_due_at) throw new Error('A follow-up due date is required for this outcome.');
+              body.follow_up_due_at = answers.follow_up_due_at;
             }
           }
-          if (action === 'no_show') body.notes = window.prompt('No-show notes (optional)') || '';
+          if (action === 'no_show') {
+            const answers = await actionDialog('Record no-show', [{ name: 'notes', label: 'No-show notes', type: 'textarea', maxLength: 4000 }], 'Record no-show');
+            if (!answers) return;
+            body.notes = answers.notes;
+          }
           await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body });
           await loadSchedule(); message(`Appointment ${action} saved with audit history.`);
         };
@@ -480,13 +554,15 @@ function initialize() {
         if (row.status === 'CONFIRMED' && can('appointment.no_show')) actions.append(button('Record no-show', mutate('no_show')));
         if (row.assignment_pending && can('appointment.assignment_approve')) {
           actions.append(button('Approve assignment', async () => {
-            const reason = window.prompt('Approval reason')?.trim() || ''; if (!reason) throw new Error('A reason is required.');
-            await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'approve', reason, expected_version: row.version } });
+            const answers = await actionDialog('Approve veterinarian assignment', [{ name: 'reason', label: 'Approval reason', required: true, maxLength: 1000 }], 'Approve');
+            if (!answers) return;
+            await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'approve', reason: answers.reason, expected_version: row.version } });
             await loadSchedule(); message('Veterinarian assignment approved and audited.');
           }));
           actions.append(button('Reject assignment', async () => {
-            const reason = window.prompt('Rejection reason')?.trim() || ''; if (!reason) throw new Error('A reason is required.');
-            await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'reject', reason, expected_version: row.version } });
+            const answers = await actionDialog('Reject veterinarian assignment', [{ name: 'reason', label: 'Rejection reason', required: true, maxLength: 1000 }], 'Reject assignment');
+            if (!answers) return;
+            await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'reject', reason: answers.reason, expected_version: row.version } });
             await loadSchedule(); message('Assignment rejected and returned to the unassigned queue.');
           }));
         }
@@ -498,10 +574,11 @@ function initialize() {
           rosterResources.forEach((item) => resource.add(new Option(`${item.name} · ${item.resource_type}`, item.id)));
           if (row.resource_id) resource.value = row.resource_id;
           actions.append(staff, resource, button('Assign / reassign', async () => {
-            const reason = window.prompt('Reason for assignment or reassignment')?.trim() || ''; if (!reason) throw new Error('A reason is required.');
+            const answers = await actionDialog('Assign or reassign veterinarian', [{ name: 'reason', label: 'Reason', required: true, maxLength: 1000 }], 'Save assignment');
+            if (!answers) return;
             await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: {
               action: 'assign', practitioner_id: staff.value || null, resource_id: resource.value || null,
-              expected_version: row.version, reason,
+              expected_version: row.version, reason: answers.reason,
             } });
             await loadSchedule(); message('Assignment saved; the service may require Head Doctor approval.');
           }));
@@ -512,17 +589,17 @@ function initialize() {
             row.owner_name && `Owner ${row.owner_name}`, row.presenter_name && `Presenter ${row.presenter_name}`, row.referring_vet && `Referrer ${row.referring_vet}`].filter(Boolean).join(' · '),
           [row.practitioner_name && `Vet ${row.practitioner_name}`, ...(row.supporting_staff_names || []).map((name) => `Support ${name}`)].filter(Boolean).join(' · ') || '—',
           `${row.starts_at} – ${row.ends_at}`, `${row.status} / ${row.version}`,
-          row.conflict_warnings?.length ? row.conflict_warnings.map((warning) => `${warning.conflict_types.join('+')} with ${warning.appointment_id.slice(0, 8)}`).join('; ') : 'None',
+          row.conflict_warnings?.length ? row.conflict_warnings.map(warningLabel).join('; ') : 'None',
           row.sync_state, actions];
       }));
       const followups = await client.request('/api/v1/appointment-follow-ups');
       table('appointment-follow-ups', ['Appointment', 'Horse', 'Disposition', 'Due', 'Owner', 'Action'], (followups.items || []).map((item) => {
         const actions = element('div'); actions.className = 'actions';
         if (can('appointment.complete')) actions.append(button('Complete follow-up', async () => {
-          const reason = window.prompt('Follow-up completion note / reason?')?.trim() || '';
-          if (!reason) throw new Error('Enter a follow-up completion reason.');
+          const answers = await actionDialog('Complete follow-up', [{ name: 'reason', label: 'Completion note / reason', required: true, maxLength: 1000 }], 'Complete follow-up');
+          if (!answers) return;
           await client.request(`/api/v1/appointments/${item.appointment.id}/actions`, { method: 'POST', body: {
-            action: 'follow_up_complete', expected_version: item.appointment.version, reason,
+            action: 'follow_up_complete', expected_version: item.appointment.version, reason: answers.reason,
           } });
           await loadSchedule(); message('Follow-up completed and recorded in audit history.');
         }));
@@ -629,33 +706,42 @@ function initialize() {
       if (can('inpatient.assignment.manage')) actions.append(button('Assign veterinarian', async () => {
         const suggestions = await client.request(`/api/v1/inpatient/episodes/${row.id}/assignment-suggestions`);
         if (!suggestions.items.length) { message('No veterinarian is on shift now.'); return; }
-        const choices = suggestions.items.map((item, index) => `${index + 1}. ${item.display_name}${item.continuity_match ? ' · current veterinarian' : ''} · active inpatients ${item.active_inpatient_count} · upcoming appointments ${item.upcoming_appointment_count}${item.eligible ? '' : ' · missing required qualification'}`).join('\n');
-        const selected = Number(window.prompt(`Select a suggested veterinarian:\n${choices}`));
-        const practitioner = suggestions.items[selected - 1]; if (!practitioner) return;
+        const answers = await actionDialog('Assign veterinarian', [{ name: 'practitioner_id', label: 'Suggested veterinarian', type: 'select', required: true,
+          options: [{ value: '', label: 'Choose a veterinarian…' }, ...suggestions.items.map((item) => ({
+            value: item.practitioner_id, label: `${item.display_name}${item.continuity_match ? ' · current veterinarian' : ''} · active inpatients ${item.active_inpatient_count} · upcoming appointments ${item.upcoming_appointment_count}${item.eligible ? '' : ' · missing required qualification'}`,
+          }))] }, { name: 'reason', label: 'Assignment reason', maxLength: 1000 }], 'Assign');
+        if (!answers) return;
+        const practitioner = suggestions.items.find((item) => item.practitioner_id === answers.practitioner_id);
+        if (!practitioner) return;
         if (!practitioner.eligible) { message('This veterinarian is missing a configured required qualification.'); return; }
-        const reason = window.prompt('Assignment reason (optional)') || '';
-        await client.request(`/api/v1/inpatient/episodes/${row.id}/assignment`, { method: 'POST', body: { practitioner_id: practitioner.practitioner_id, expected_version: row.version, reason } });
+        await client.request(`/api/v1/inpatient/episodes/${row.id}/assignment`, { method: 'POST', body: { practitioner_id: practitioner.practitioner_id, expected_version: row.version, reason: answers.reason } });
         await loadInpatientPriority(); message(`Assigned ${practitioner.display_name}.`);
       }));
       const assessment = row.latest_assessment;
       if (assessment && can('inpatient.priority.review') && !assessment.confirmed_priority) actions.append(button('Review priority', async () => {
-        const value = window.prompt(`Recommended ${assessment.recommended_priority}. Enter P1, P2, P3, or P4 to confirm/override.`)?.trim().toUpperCase();
-        if (!value) return;
-        const reason = value === assessment.recommended_priority ? '' : (window.prompt('Reason for overriding the recommendation') || '').trim();
-        await client.request(`/api/v1/inpatient/assessments/${assessment.id}/review`, { method: 'POST', body: { priority: value, reason } });
+        const answers = await actionDialog('Review inpatient priority', [
+          { name: 'priority', label: `Priority (recommended: ${assessment.recommended_priority})`, type: 'select', required: true,
+            value: assessment.recommended_priority, options: ['P1','P2','P3','P4'].map((value) => ({ value, label: value })) },
+          { name: 'reason', label: 'Reason if changing the recommendation', type: 'textarea', maxLength: 1000 },
+        ], 'Record review');
+        if (!answers) return;
+        const value = answers.priority;
+        if (value !== assessment.recommended_priority && !answers.reason) throw new Error('Enter a reason when overriding the recommendation.');
+        await client.request(`/api/v1/inpatient/assessments/${assessment.id}/review`, { method: 'POST', body: { priority: value, reason: answers.reason } });
         await loadInpatientPriority(); message('Veterinarian priority decision recorded and audited.');
       }));
       if (can('inpatient.flags.chief_veterinarian') || can('inpatient.flags.manage')) actions.append(button('Edit commercial flags', async () => {
-        const entered = window.prompt('Flags, comma separated: PUREBRED, RACEHORSE, VIP_OWNER', row.commercial_flags.join(','));
-        if (entered === null) return;
-        const flags = entered.split(',').map((flag) => flag.trim().toUpperCase()).filter(Boolean);
+        const answers = await actionDialog('Edit commercial flags', [{ name: 'flags', label: 'Flags (comma separated)', value: row.commercial_flags.join(','),
+          help: 'Supported examples: PUREBRED, RACEHORSE, VIP_OWNER.' }]);
+        if (!answers) return;
+        const flags = answers.flags.split(',').map((flag) => flag.trim().toUpperCase()).filter(Boolean);
         await client.request(`/api/v1/inpatient/episodes/${row.id}/actions`, { method: 'POST', body: {
           action: 'commercial_flags', flags, expected_version: row.version,
         } });
         await loadInpatientPriority(); message('Commercial/VIP flags updated and audited; clinical priority ordering is unchanged.');
       }));
       if (can('inpatient.manage') && row.status === 'ACTIVE') actions.append(button('Discharge', async () => {
-        if (!window.confirm(`Record discharge for ${row.horse_name}?`)) return;
+        if (!await confirmDialog('Record discharge', `Record discharge for ${row.horse_name}?`, 'Discharge')) return;
         await client.request(`/api/v1/inpatient/episodes/${row.id}/actions`, { method: 'POST', body: { action: 'discharge', expected_version: row.version } });
         await loadInpatientPriority(); message('Discharge recorded and audited.');
       }));
@@ -907,8 +993,9 @@ function initialize() {
           select.value = row.status;
           actions.append(select, button('Save status', async () => {
             const body = { status: select.value, expected_version: row.version };
-            body.reason = window.prompt('Reason for this lead status change?')?.trim() || '';
-            if (!body.reason) throw new Error('A status change reason is required.');
+            const answers = await actionDialog('Change lead status', [{ name: 'reason', label: 'Reason for this status change', type: 'textarea', required: true, maxLength: 1000 }], 'Save status');
+            if (!answers) return;
+            body.reason = answers.reason;
             if (select.value === 'CLOSED') {
               body.closure_reason = body.reason;
               if (!body.closure_reason) throw new Error('A closure reason is required.');
@@ -1035,19 +1122,19 @@ function initialize() {
             .forEach(([value, name]) => label.add(new Option(name, value)));
           if (task.review_label && task.review_label !== 'unreviewed') label.value = task.review_label;
           actions.append(label, button('Classify', async () => {
-            const reason = window.prompt('Why is this intake being classified?')?.trim() || '';
-            if (!reason) throw new Error('Enter a review reason.');
+            const answers = await actionDialog('Classify intake', [{ name: 'reason', label: 'Why is this intake being classified?', type: 'textarea', required: true, maxLength: 1000 }]);
+            if (!answers) return;
             await client.request(`/api/v1/reception/tasks/${task.id}/actions`, { method: 'POST', body: {
-              action: 'classify', label: label.value, reason, expected_version: task.version,
+              action: 'classify', label: label.value, reason: answers.reason, expected_version: task.version,
             } });
             await loadVisits();
           }));
           if (task.status !== 'resolved') actions.append(button('Resolve enquiry', async () => {
             if (!['general_enquiry', 'unrelated'].includes(label.value)) throw new Error('Choose General enquiry or Unrelated first.');
-            const reason = window.prompt(`Reason for resolving this ${label.value.replace('_', ' ')}?`)?.trim() || '';
-            if (!reason) throw new Error('Enter a resolution reason.');
+            const answers = await actionDialog('Resolve enquiry', [{ name: 'reason', label: `Reason for resolving this ${label.value.replace('_', ' ')}?`, type: 'textarea', required: true, maxLength: 1000 }], 'Resolve intake');
+            if (!answers) return;
             await client.request(`/api/v1/reception/tasks/${task.id}/actions`, { method: 'POST', body: {
-              action: 'resolve_enquiry', outcome: label.value, reason, expected_version: task.version,
+              action: 'resolve_enquiry', outcome: label.value, reason: answers.reason, expected_version: task.version,
             } });
             await loadVisits();
           }));
@@ -1320,6 +1407,10 @@ function initialize() {
     const startDate = dateValue ? dateValue.slice(0, 10) : new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     const query = new URLSearchParams({ service_code: services[0], service_codes: services.join(','), start_date: startDate, days: '7', step_minutes: '15' });
     const horse = $('appointment-form').elements.horse_id.value; if (horse) query.set('horse_id', horse);
+    const appointmentForm = $('appointment-form');
+    for (const [key, field] of [['lead_id', 'lead_id'], ['owner_name', 'owner_name'], ['care_setting', 'care_setting'], ['urgency', 'urgency']]) {
+      const value = appointmentForm.elements[field]?.value?.trim(); if (value) query.set(key, value);
+    }
     const supporting = [...$('appointment-supporting-staff').selectedOptions].map((option) => option.value).filter(Boolean);
     if (supporting.length) query.set('supporting_staff_ids', supporting.join(','));
     $('appointment-slot-status').textContent = 'Checking combined duration, clinic shifts, qualifications, resources and hard overlaps…';

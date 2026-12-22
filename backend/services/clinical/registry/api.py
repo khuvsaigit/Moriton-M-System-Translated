@@ -338,7 +338,7 @@ def _appointment_json(appointment: Appointment) -> dict:
             "assignment_approved_by": str(appointment.assignment_approved_by) if appointment.assignment_approved_by else None,
             "assignment_approved_at": appointment.assignment_approved_at.isoformat() if appointment.assignment_approved_at else None,
             "conflict_warnings": appointment.conflict_warnings or [],
-            "calendly_reference": appointment.calendly_reference, "sync_state": appointment.sync_state,
+            "sync_state": "PHASE_1_MANUAL",
             "version": appointment.version,
             "visit_created": False, "clinical_clearance_granted": False}
 
@@ -533,6 +533,13 @@ class AppointmentRequestView(APIView):
                         message="This retry key was already used with different appointment details.", status_code=409)
                 return Response(_appointment_json(existing), status=status.HTTP_200_OK)
         try:
+            night_surgery_override = False
+            if str(request.data.get("arrival_type", "")).upper() == "EMERGENCY" and str(request.data.get("urgency", "")).upper() in {"URGENT", "EMERGENCY"}:
+                membership = ServiceMembership.objects.filter(organization_id=scope.organization_id,
+                    branch_id=scope.branch_id, actor_id=scope.actor_id, active=True).first()
+                role = (membership.role if membership else "").strip().casefold()
+                if role in {"on-duty veterinarian", "on-call veterinarian"} and "appointment.emergency_night_surgery" in scope.permissions:
+                    night_surgery_override = True
             appointment = request_appointment(
                 organization_id=scope.organization_id, branch_id=scope.branch_id,
                 actor_id=scope.actor_id, horse_id=_uuid(request.data.get("horse_id"), "horse_id"),
@@ -552,6 +559,7 @@ class AppointmentRequestView(APIView):
                 referring_vet=str(request.data.get("referring_vet", ""))[:200],
                 preparation_instructions=str(request.data.get("preparation_instructions", ""))[:4000],
                 supporting_staff_ids=supporting_staff_ids,
+                allow_on_call_night_surgery=night_surgery_override,
                 request_key=request_key, request_fingerprint=fingerprint,
             )
         except IntegrityError:

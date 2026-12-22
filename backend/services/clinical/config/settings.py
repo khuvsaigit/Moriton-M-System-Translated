@@ -5,7 +5,10 @@ from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 ENVIRONMENT = os.getenv("MORITON_ENVIRONMENT", "local").lower()
-CALENDLY_SYNC_ENABLED = os.getenv("CALENDLY_SYNC_ENABLED", "0") == "1"
+# Phase 1 deliberately has no external calendar sync. Legacy sync flags are
+# ignored by the Phase 1 scheduler.
+APPOINTMENT_DAILY_WORKLOAD_LIMIT_MINUTES = int(os.getenv("APPOINTMENT_DAILY_WORKLOAD_LIMIT_MINUTES", "480"))
+APPOINTMENT_FIELD_TRAVEL_BUFFER_MINUTES = int(os.getenv("APPOINTMENT_FIELD_TRAVEL_BUFFER_MINUTES", "60"))
 IS_DEPLOYED_ENVIRONMENT = ENVIRONMENT in {"dev", "development", "test", "uat", "nonproduction", "production"}
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "unsafe-local-only" if not IS_DEPLOYED_ENVIRONMENT else "")
 DEBUG = os.getenv("DJANGO_DEBUG", "0") == "1"

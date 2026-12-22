@@ -1,7 +1,7 @@
 """Rule-neutral roster and appointment foundations for the R2 scheduling work."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 from django.conf import settings
 from zoneinfo import ZoneInfo
 from uuid import UUID, uuid4
@@ -62,12 +62,7 @@ def _queue_appointment_integrations(*, organization_id: UUID, branch_id: UUID,
                 "urgency": appointment.urgency, "arrival_type": appointment.arrival_type,
                 "recipient_ids": [str(item) for item in on_call_ids],
                 "recipient_resolution": "configured_on_call_roster_required" if not on_call_ids else "on_call_staff_ids_available"})
-    if getattr(settings, "CALENDLY_SYNC_ENABLED", False):
-        appointment.sync_state = "SYNC_PENDING"
-        appointment.save(update_fields=["sync_state", "updated_at"])
-        _queue_appointment_intent(organization_id=organization_id, branch_id=branch_id,
-            appointment=appointment, message_type="clinical.appointment.calendly_sync_intent.v1",
-            destination="calendly-sync", details={"event": event, "calendly_reference": appointment.calendly_reference})
+    # External customer/calendar integrations are intentionally disabled in Phase 1.
 
 
 def _check_window(starts_at: datetime, ends_at: datetime) -> None:
@@ -134,7 +129,8 @@ def validate_booking_rules(*, organization_id: UUID, branch_id: UUID,
                            service_code: str, starts_at: datetime, ends_at: datetime,
                            practitioner_id: UUID | None, resource_id: UUID | None,
                            service_codes: list[str] | None = None,
-                           supporting_staff_ids: list[UUID] | None = None) -> AppointmentService:
+                           supporting_staff_ids: list[UUID] | None = None,
+                           allow_on_call_night_surgery: bool = False) -> AppointmentService:
     """Apply explicitly configured service, branch-hours, roster and qualification rules."""
     _check_window(starts_at, ends_at)
     codes = list(dict.fromkeys([code.strip() for code in (service_codes or [service_code]) if code.strip()]))
@@ -164,9 +160,16 @@ def validate_booking_rules(*, organization_id: UUID, branch_id: UUID,
     ).order_by("-effective_from", "-created_at").first()
     if hours is None:
         raise ValueError("branch working hours are not configured for this date")
-    if hours.closed or not hours.opens_at or not hours.closes_at:
-        raise ValueError("branch is closed on the selected date")
-    if local_start.time().replace(tzinfo=None) < hours.opens_at or local_end.time().replace(tzinfo=None) > hours.closes_at:
+    surgery_service = any("SURGERY" in row.code.upper() or "SURGERY" in row.display_name.upper() for row in services)
+    if hours.closed:
+        if not (allow_on_call_night_surgery and surgery_service):
+            raise ValueError("branch is closed on the selected date")
+        outside_hours = True
+    elif not hours.opens_at or not hours.closes_at:
+        raise ValueError("branch working hours are incomplete for this date")
+    else:
+        outside_hours = local_start.time().replace(tzinfo=None) < hours.opens_at or local_end.time().replace(tzinfo=None) > hours.closes_at
+    if outside_hours and not (allow_on_call_night_surgery and surgery_service):
         raise ValueError("appointment is outside configured branch working hours")
     resource_types = {row.required_resource_type for row in services if row.required_resource_type}
     if len(resource_types) > 1:
@@ -185,10 +188,15 @@ def validate_booking_rules(*, organization_id: UUID, branch_id: UUID,
             practitioner_id=practitioner_id, status="SCHEDULED", kind__in=["BREAK", "LEAVE"],
             starts_at__lt=ends_at, ends_at__gt=starts_at).exists():
             raise ValueError("selected practitioner has leave or a break during this appointment window")
-        if not PractitionerShift.objects.filter(
+        clinic_shift = PractitionerShift.objects.filter(
             organization_id=organization_id, branch_id=branch_id, practitioner_id=practitioner_id,
             status="SCHEDULED", kind="CLINIC", starts_at__lte=starts_at, ends_at__gte=ends_at,
-        ).exists():
+        ).exists()
+        on_call_shift = PractitionerShift.objects.filter(
+            organization_id=organization_id, branch_id=branch_id, practitioner_id=practitioner_id,
+            status="SCHEDULED", kind="ON_CALL", starts_at__lte=starts_at, ends_at__gte=ends_at,
+        ).exists()
+        if not clinic_shift and not (allow_on_call_night_surgery and surgery_service and on_call_shift):
             raise ValueError("selected practitioner is not rostered for the full appointment window")
         codes = set(PractitionerQualification.objects.filter(
             organization_id=organization_id, branch_id=branch_id, practitioner_id=practitioner_id,
@@ -216,13 +224,17 @@ def booking_conflict_warnings(*, organization_id: UUID, branch_id: UUID, horse_i
                               starts_at: datetime, ends_at: datetime,
                               practitioner_id: UUID | None, resource_id: UUID | None,
                               exclude_id: UUID | None = None,
-                              supporting_staff_ids: list[UUID] | None = None) -> list[dict]:
-    """Return active appointment overlaps for the horse, practitioner and resource."""
+                              supporting_staff_ids: list[UUID] | None = None,
+                              owner_name: str = "", care_setting: str = "CLINIC_OUTPATIENT") -> list[dict]:
+    """Return hard overlaps plus advisory owner, field-travel and workload warnings."""
+    travel_minutes = max(0, int(getattr(settings, "APPOINTMENT_FIELD_TRAVEL_BUFFER_MINUTES", 60)))
+    travel_window = timedelta(minutes=travel_minutes)
+    field_booking = care_setting.upper() == "FIELD_VISIT"
     rows = Appointment.objects.filter(
         organization_id=organization_id, branch_id=branch_id,
         status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
                     Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
-        starts_at__lt=ends_at, ends_at__gt=starts_at,
+        starts_at__lt=ends_at + travel_window, ends_at__gt=starts_at - travel_window,
     )
     if exclude_id:
         rows = rows.exclude(pk=exclude_id)
@@ -241,9 +253,36 @@ def booking_conflict_warnings(*, organization_id: UUID, branch_id: UUID, horse_i
             current_support and (str(row.practitioner_id) in current_support or current_support.intersection(prior_support))
         ):
             conflict_types.append("supporting_staff")
+        exact_overlap = row.starts_at < ends_at and row.ends_at > starts_at
+        if owner_name and row.owner_name and owner_name.strip().casefold() == row.owner_name.strip().casefold() and exact_overlap:
+            conflict_types.append("owner_overlap")
+        if practitioner_id and row.practitioner_id == practitioner_id and (field_booking or row.care_setting == "FIELD_VISIT"):
+            gap = (starts_at - row.ends_at) if row.ends_at <= starts_at else (row.starts_at - ends_at) if ends_at <= row.starts_at else timedelta(0)
+            if gap < travel_window:
+                conflict_types.append("field_travel")
         if conflict_types:
             warnings.append({"appointment_id": str(row.id), "conflict_types": conflict_types,
                 "status": row.status, "starts_at": row.starts_at.isoformat(), "ends_at": row.ends_at.isoformat()})
+    if practitioner_id:
+        zone = ZoneInfo(BranchProfile.objects.filter(organization_id=organization_id,
+            branch_id=branch_id).values_list("timezone_name", flat=True).first() or "Asia/Ulaanbaatar")
+        day = starts_at.astimezone(zone).date()
+        day_start = datetime.combine(day, datetime.min.time(), tzinfo=zone).astimezone(datetime_timezone.utc)
+        day_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=zone).astimezone(datetime_timezone.utc)
+        daily = Appointment.objects.filter(organization_id=organization_id, branch_id=branch_id,
+            practitioner_id=practitioner_id, status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
+                Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
+            starts_at__lt=day_end, ends_at__gt=day_start).exclude(pk=exclude_id) if exclude_id else Appointment.objects.filter(
+                organization_id=organization_id, branch_id=branch_id, practitioner_id=practitioner_id,
+                status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED, Appointment.Status.ARRIVED,
+                    Appointment.Status.IN_PROGRESS], starts_at__lt=day_end, ends_at__gt=day_start)
+        booked_minutes = sum(max(0, int((row.ends_at - row.starts_at).total_seconds() // 60)) for row in daily)
+        requested_minutes = max(0, int((ends_at - starts_at).total_seconds() // 60))
+        workload_limit = max(60, int(getattr(settings, "APPOINTMENT_DAILY_WORKLOAD_LIMIT_MINUTES", 480)))
+        if booked_minutes + requested_minutes > workload_limit:
+            warnings.append({"appointment_id": None, "conflict_types": ["workload"],
+                "details": {"booked_minutes": booked_minutes, "requested_minutes": requested_minutes,
+                    "soft_limit_minutes": workload_limit}})
     return warnings
 
 
@@ -251,7 +290,8 @@ def _assert_no_hard_booking_conflicts(warnings: list[dict]) -> None:
     """Hard conflicts confirmed by the Phase 1 client audit: horse, vet, resource."""
     if not warnings:
         return
-    names = sorted({kind for item in warnings for kind in item.get("conflict_types", [])})
+    hard = {"horse", "practitioner", "resource", "supporting_staff"}
+    names = sorted({kind for item in warnings for kind in item.get("conflict_types", []) if kind in hard})
     labels = {"horse": "horse", "practitioner": "veterinarian", "resource": "room/equipment",
               "supporting_staff": "supporting staff"}
     raise ValueError("booking overlaps an existing active appointment for the " +
@@ -315,13 +355,15 @@ def assign_appointment(*, appointment_id: UUID, organization_id: UUID, branch_id
             service_code=appointment.service_code, starts_at=appointment.starts_at,
             ends_at=appointment.ends_at, practitioner_id=practitioner_id, resource_id=resource_id,
             service_codes=appointment.service_codes or [appointment.service_code],
-            supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids])
+            supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids],
+            allow_on_call_night_surgery=appointment.arrival_type == "EMERGENCY" and appointment.urgency in {"URGENT", "EMERGENCY"})
         if practitioner_id is None and resource_id is None:
             raise ValueError("assign a practitioner or resource")
         warnings = booking_conflict_warnings(organization_id=organization_id, branch_id=branch_id,
             horse_id=appointment.horse_id, starts_at=appointment.starts_at, ends_at=appointment.ends_at,
             practitioner_id=practitioner_id, resource_id=resource_id, exclude_id=appointment.id,
-            supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids])
+            supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids],
+            owner_name=appointment.owner_name, care_setting=appointment.care_setting)
         _assert_no_hard_booking_conflicts(warnings)
         service = AppointmentService.objects.filter(organization_id=organization_id,
             branch_id=branch_id, code__in=appointment.service_codes or [appointment.service_code], active=True)
@@ -398,7 +440,8 @@ def request_appointment(*, organization_id: UUID, branch_id: UUID, actor_id: UUI
                         request_key: str = "", request_fingerprint: str = "",
                         service_codes: list[str] | None = None, owner_name: str = "",
                         presenter_name: str = "", referring_vet: str = "",
-                        preparation_instructions: str = "", supporting_staff_ids: list[UUID] | None = None) -> Appointment:
+                        preparation_instructions: str = "", supporting_staff_ids: list[UUID] | None = None,
+                        allow_on_call_night_surgery: bool = False) -> Appointment:
     """Create a requested slot while serializing conflicts on the selected resources.
 
     Confirmation and clinical booking policy are deliberately separate. A requested
@@ -411,7 +454,8 @@ def request_appointment(*, organization_id: UUID, branch_id: UUID, actor_id: UUI
         service = validate_booking_rules(organization_id=organization_id, branch_id=branch_id,
             service_code=service_code, starts_at=starts_at, ends_at=ends_at,
             practitioner_id=practitioner_id, resource_id=resource_id, service_codes=service_codes,
-            supporting_staff_ids=supporting_staff_ids)
+            supporting_staff_ids=supporting_staff_ids,
+            allow_on_call_night_surgery=allow_on_call_night_surgery)
         support_ids = list(dict.fromkeys(supporting_staff_ids or []))
         if len(support_ids) > 10:
             raise ValueError("choose up to ten supporting staff members")
@@ -422,6 +466,36 @@ def request_appointment(*, organization_id: UUID, branch_id: UUID, actor_id: UUI
             lead = Lead.objects.select_for_update().get(
                 pk=lead_id, organization_id=organization_id, branch_id=branch_id,
             )
+        else:
+            # Phase 1 bookings are staff-entered. If reception starts from the
+            # appointment page, create the separate lead record in the same
+            # transaction so the appointment is never left unlinked.
+            requested_type = Lead.RequestType.ROUTINE_APPOINTMENT
+            if arrival_type.upper() == "EMERGENCY" or urgency.upper() == "EMERGENCY":
+                requested_type = Lead.RequestType.EMERGENCY
+            elif care_setting.upper() == "FIELD_VISIT":
+                requested_type = Lead.RequestType.FIELD_VISIT
+            elif care_setting.upper() == "EXPECTED_INPATIENT_ADMISSION":
+                requested_type = Lead.RequestType.INPATIENT
+            elif any("SURGERY" in code.upper() for code in (service_codes or [service_code])):
+                requested_type = Lead.RequestType.SURGERY_SPECIALIST
+            service_names = list(AppointmentService.objects.filter(
+                organization_id=organization_id, branch_id=branch_id, code__in=service_codes or [service_code],
+            ).values_list("display_name", flat=True))
+            lead = Lead.objects.create(
+                organization_id=organization_id, branch_id=branch_id, created_by=actor_id,
+                assigned_to=actor_id, source="manual_appointment", request_type=requested_type,
+                status=Lead.Status.APPOINTMENT_REQUIRED,
+                contact_name=(appointment_contact or owner_name or presenter_name or "Appointment enquiry")[:200],
+                requested_service=", ".join(service_names)[:160],
+                summary=(reason or notes or "Appointment entered by reception")[:4000],
+                requested_at=timezone.now(), horse=Horse.objects.get(pk=horse_id,
+                    organization_id=organization_id, branch_id=branch_id),
+            )
+            AuditEvent.objects.create(organization_id=organization_id, branch_id=branch_id,
+                actor_id=actor_id, action="lead.created_from_appointment", aggregate_type="lead",
+                aggregate_id=lead.id, aggregate_version=lead.version, correlation_id=lead.id,
+                details={"appointment_request_key": request_key, "source": "manual_appointment"})
         resource = None
         practitioner = None
         if resource_id:
@@ -444,7 +518,8 @@ def request_appointment(*, organization_id: UUID, branch_id: UUID, actor_id: UUI
         warnings = booking_conflict_warnings(organization_id=organization_id, branch_id=branch_id,
             horse_id=horse.id, starts_at=starts_at, ends_at=ends_at,
             practitioner_id=practitioner.id if practitioner else None,
-            resource_id=resource.id if resource else None, supporting_staff_ids=support_ids)
+            resource_id=resource.id if resource else None, supporting_staff_ids=support_ids,
+            owner_name=owner_name, care_setting=care_setting)
         _assert_no_hard_booking_conflicts(warnings)
         appointment = Appointment.objects.create(
             organization_id=organization_id, branch_id=branch_id, created_by=actor_id,
@@ -516,12 +591,14 @@ def _transition_appointment(*, appointment_id: UUID, organization_id: UUID, bran
                 service_code=appointment.service_code, starts_at=appointment.starts_at,
                 ends_at=appointment.ends_at, practitioner_id=appointment.practitioner_id,
                 resource_id=appointment.resource_id, service_codes=appointment.service_codes or [appointment.service_code],
-                supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids])
+                supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids],
+                allow_on_call_night_surgery=appointment.arrival_type == "EMERGENCY" and appointment.urgency in {"URGENT", "EMERGENCY"})
             appointment.conflict_warnings = booking_conflict_warnings(
                 organization_id=organization_id, branch_id=branch_id, horse_id=appointment.horse_id,
                 starts_at=appointment.starts_at, ends_at=appointment.ends_at,
                 practitioner_id=appointment.practitioner_id, resource_id=appointment.resource_id,
-                exclude_id=appointment.id, supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids])
+                exclude_id=appointment.id, supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids],
+                owner_name=appointment.owner_name, care_setting=appointment.care_setting)
             _assert_no_hard_booking_conflicts(appointment.conflict_warnings)
             appointment.confirmed_at = timezone.now()
             appointment.confirmed_by = actor_id
@@ -861,11 +938,13 @@ def reschedule_appointment(*, appointment_id: UUID, organization_id: UUID, branc
             service_code=appointment.service_code, starts_at=starts_at, ends_at=ends_at,
             practitioner_id=appointment.practitioner_id, resource_id=appointment.resource_id,
             service_codes=appointment.service_codes or [appointment.service_code],
-            supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids])
+            supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids],
+            allow_on_call_night_surgery=appointment.arrival_type == "EMERGENCY" and appointment.urgency in {"URGENT", "EMERGENCY"})
         warnings = booking_conflict_warnings(organization_id=organization_id, branch_id=branch_id,
             horse_id=appointment.horse_id, starts_at=starts_at, ends_at=ends_at,
             practitioner_id=appointment.practitioner_id, resource_id=appointment.resource_id,
-            exclude_id=appointment.id, supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids])
+            exclude_id=appointment.id, supporting_staff_ids=[UUID(value) for value in appointment.supporting_staff_ids],
+            owner_name=appointment.owner_name, care_setting=appointment.care_setting)
         _assert_no_hard_booking_conflicts(warnings)
         if (appointment.starts_at, appointment.ends_at) == (starts_at, ends_at):
             return appointment

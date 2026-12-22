@@ -770,6 +770,10 @@ class AppointmentAvailabilityView(APIView):
         except ValueError as exc:
             raise ValidationError({"start_date": "Use YYYY-MM-DD."}) from exc
         horse_id = _uuid(request.query_params["horse_id"], "horse_id") if request.query_params.get("horse_id") else None
+        lead_id = _uuid(request.query_params["lead_id"], "lead_id") if request.query_params.get("lead_id") else None
+        owner_name = request.query_params.get("owner_name", "").strip()[:200]
+        care_setting = request.query_params.get("care_setting", "CLINIC_OUTPATIENT").strip().upper()
+        urgency = request.query_params.get("urgency", "ROUTINE").strip().upper()
         support_raw = request.query_params.get("supporting_staff_ids", "")
         support_ids = [_uuid(item, "supporting_staff_ids") for item in support_raw.split(",") if item.strip()]
         if len(support_ids) > 10 or len(set(support_ids)) != len(support_ids):
@@ -816,7 +820,14 @@ class AppointmentAvailabilityView(APIView):
             appointments = list(Appointment.objects.filter(organization_id=scope.organization_id,
                 branch_id=scope.branch_id, status__in=[Appointment.Status.REQUESTED, Appointment.Status.CONFIRMED,
                     Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS],
-                starts_at__lt=range_end, ends_at__gt=range_start))
+                starts_at__lt=range_end + timedelta(minutes=max(0, settings.APPOINTMENT_FIELD_TRAVEL_BUFFER_MINUTES)),
+                ends_at__gt=range_start - timedelta(minutes=max(0, settings.APPOINTMENT_FIELD_TRAVEL_BUFFER_MINUTES))))
+            on_call_shifts = list(PractitionerShift.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, status="SCHEDULED", kind="ON_CALL", starts_at__lt=range_end,
+                ends_at__gt=range_start))
+            continuity_ids = set(Appointment.objects.filter(organization_id=scope.organization_id,
+                branch_id=scope.branch_id, lead_id=lead_id, practitioner_id__isnull=False).values_list(
+                    "practitioner_id", flat=True).distinct()) if lead_id else set()
             slots = []
             length = sum(row.duration_minutes + row.preparation_minutes + row.recovery_minutes for row in services)
             for day_offset in range(days):
@@ -843,6 +854,7 @@ class AppointmentAvailabilityView(APIView):
                            for staff_id in support_ids):
                         cursor += step; continue
                     eligible = []
+                    excluded = []
                     for person in people:
                         if person.id in support_ids:
                             continue
@@ -854,33 +866,58 @@ class AppointmentAvailabilityView(APIView):
                         codes = {row.code for row in qualifications if row.practitioner_id == person.id
                             and row.valid_from <= start and (row.valid_until is None or row.valid_until >= end)}
                         if not required_qualifications.issubset(codes):
+                            excluded.append({"display_name": person.display_name,
+                                "reason": "Missing required qualification: " + ", ".join(sorted(required_qualifications - codes))})
                             continue
                         candidate_warnings = []
+                        hard_overlap = False
                         for booked in appointments:
-                            if not (booked.starts_at < end and booked.ends_at > start):
-                                continue
+                            overlaps = booked.starts_at < end and booked.ends_at > start
                             kinds = []
-                            if horse_id and booked.horse_id == horse_id:
+                            if overlaps and horse_id and booked.horse_id == horse_id:
                                 kinds.append("horse")
-                            if booked.practitioner_id == person.id:
+                            if overlaps and booked.practitioner_id == person.id:
                                 kinds.append("practitioner")
-                            if support_ids and (str(booked.practitioner_id) in {str(item) for item in support_ids}
+                            if overlaps and support_ids and (str(booked.practitioner_id) in {str(item) for item in support_ids}
                                 or set(booked.supporting_staff_ids or []).intersection({str(item) for item in support_ids})
                                 or str(person.id) in {str(item) for item in (booked.supporting_staff_ids or [])}):
                                 kinds.append("supporting_staff")
+                            if overlaps and owner_name and booked.owner_name and booked.owner_name.casefold() == owner_name.casefold():
+                                kinds.append("owner_overlap")
+                            if (care_setting == "FIELD_VISIT" or booked.care_setting == "FIELD_VISIT") and booked.practitioner_id == person.id:
+                                gap = (start - booked.ends_at) if booked.ends_at <= start else (booked.starts_at - end) if end <= booked.starts_at else timedelta(0)
+                                if gap < timedelta(minutes=max(0, settings.APPOINTMENT_FIELD_TRAVEL_BUFFER_MINUTES)):
+                                    kinds.append("field_travel")
                             if kinds:
                                 candidate_warnings.append({"appointment_id": str(booked.id), "conflict_types": kinds,
                                     "status": booked.status, "starts_at": booked.starts_at.isoformat(),
                                     "ends_at": booked.ends_at.isoformat()})
-                        workload = sum(1 for row in appointments if row.practitioner_id == person.id
-                            and row.starts_at.astimezone(zone).date() == start.date())
-                        if candidate_warnings:
+                            hard_overlap = hard_overlap or bool(set(kinds).intersection({"horse", "practitioner", "supporting_staff"}))
+                        same_day = [row for row in appointments if row.practitioner_id == person.id
+                            and row.starts_at.astimezone(zone).date() == start.date()]
+                        workload = len(same_day)
+                        workload_minutes = sum(max(0, int((row.ends_at - row.starts_at).total_seconds() // 60)) for row in same_day)
+                        if workload_minutes + length > settings.APPOINTMENT_DAILY_WORKLOAD_LIMIT_MINUTES:
+                            candidate_warnings.append({"appointment_id": None, "conflict_types": ["workload"],
+                                "details": {"booked_minutes": workload_minutes, "requested_minutes": length,
+                                    "soft_limit_minutes": settings.APPOINTMENT_DAILY_WORKLOAD_LIMIT_MINUTES}})
+                        if hard_overlap:
+                            excluded.append({"display_name": person.display_name,
+                                "reason": "Hard overlap with the horse, veterinarian, or supporting staff"})
                             continue
+                        is_on_call = any(row.practitioner_id == person.id and row.starts_at <= start and row.ends_at >= end
+                            for row in on_call_shifts)
+                        reasons = ["qualified", "on clinic shift", "no hard overlap"]
+                        if person.id in continuity_ids: reasons.append("continuity with this lead")
+                        if is_on_call and urgency == "EMERGENCY": reasons.append("on-call priority for emergency")
+                        reasons.append(f"{workload_minutes} scheduled minutes this local day")
                         eligible.append({"id": str(person.id), "display_name": person.display_name,
-                            "recommendation_reasons": ["qualified", "on clinic shift", "no active overlap"],
-                            "conflict_warnings": [],
-                            "appointments_that_day": workload})
-                    eligible.sort(key=lambda row: (row["appointments_that_day"], row["display_name"].casefold()))
+                            "recommendation_reasons": reasons,
+                            "conflict_warnings": candidate_warnings,
+                            "appointments_that_day": workload, "scheduled_minutes_that_day": workload_minutes,
+                            "continuity_match": person.id in continuity_ids, "on_call": is_on_call})
+                    eligible.sort(key=lambda row: (not row["continuity_match"], not (urgency == "EMERGENCY" and row["on_call"]),
+                        row["scheduled_minutes_that_day"], row["display_name"].casefold()))
                     available_resources = []
                     for row in resources:
                         if required_resource_type and row.resource_type != required_resource_type:
@@ -894,13 +931,17 @@ class AppointmentAvailabilityView(APIView):
                     if eligible and (not required_resource_type or available_resources):
                         slots.append({"starts_at": start.isoformat(), "ends_at": end.isoformat(),
                             "service_code": service.code, "service_codes": service_codes, "practitioners": eligible,
+                            "excluded_practitioners": excluded,
                             "resources": available_resources,
                             "has_conflict_warnings": any(row["conflict_warnings"] for row in eligible)
                                 or any(row["conflict_warnings"] for row in available_resources)})
                     cursor += step
             return Response({"items": slots, "timezone": str(zone), "step_minutes": step,
                 "duration_minutes": length, "service_code": service.code, "service_codes": service_codes,
-                "note": "Branch hours, clinic shifts, breaks, leave, qualifications, resources and hard overlaps are checked. Travel, supervision, and continuity rules are not configured."})
+                "policy_defaults": {"daily_workload_soft_limit_minutes": settings.APPOINTMENT_DAILY_WORKLOAD_LIMIT_MINUTES,
+                    "field_travel_buffer_minutes": settings.APPOINTMENT_FIELD_TRAVEL_BUFFER_MINUTES,
+                    "supervision_required": False},
+                "note": "Hard horse, veterinarian, resource and supporting-staff overlaps block slots. Owner overlaps, field travel buffers and workload above the default soft limit are shown as warnings. Vets are ranked by continuity, emergency on-call status and lower scheduled minutes."})
 
 
 LEAD_STATUSES = {value for value, _label in Lead.Status.choices}

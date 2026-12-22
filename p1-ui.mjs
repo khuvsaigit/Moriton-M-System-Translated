@@ -104,6 +104,7 @@ function initialize() {
   let clinicalVisits = [], currentClinicalNote = null;
   let inpatientEpisodes = [];
   let feedbackTimer = null;
+  let feedbackTargetTimer = null;
   let feedbackRevision = 0;
   const can = (permission) => session?.permissions.includes(permission);
   const element = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = String(text); return node; };
@@ -115,7 +116,7 @@ function initialize() {
     feedback.textContent = text; feedback.hidden = !text; feedback.className = error ? 'error' : 'ok';
     feedback.setAttribute('role', error ? 'alert' : 'status');
     clearTimeout(feedbackTimer);
-    if (!error && text) feedbackTimer = setTimeout(() => { feedback.hidden = true; }, 9000);
+    if (text) feedbackTimer = setTimeout(() => { feedback.hidden = true; }, error ? 5000 : 9000);
   }
   window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason;
@@ -175,6 +176,7 @@ function initialize() {
   async function run(task) {
     try { return await task(); } catch (error) {
       if (error.status === 401) clearSession();
+      const errorText = error instanceof Error ? error.message : String(error || 'The action could not be completed. Please try again.');
       const active = document.querySelector('.page.active')?.id;
       const target = active === 'page-dashboard' ? $('branch-status')
         : active === 'page-waiting' ? $('api-waiting-status')
@@ -183,8 +185,12 @@ function initialize() {
         : active === 'page-inpatient' ? $('inpatient-priority-status')
           : active === 'page-exam' && !$('screening-area').hidden ? $('screening-status')
             : active === 'page-pharmacy' && !$('p1-pharmacy-area').hidden ? $('p1-pharmacy-status') : $('p1-status');
-      target.textContent = error.message; target.className = 'p1-api-status error';
-      message(error.message || 'The action could not be completed. Please try again.', true);
+      target.textContent = errorText; target.className = 'p1-api-status error';
+      message(errorText, true);
+      clearTimeout(feedbackTargetTimer);
+      feedbackTargetTimer = setTimeout(() => {
+        if (target.textContent === errorText) { target.textContent = ''; target.className = 'p1-api-status'; }
+      }, 5000);
     }
   }
   const values = (form) => Object.fromEntries(new FormData(form).entries());

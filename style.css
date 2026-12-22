@@ -1645,6 +1645,25 @@ tbody tr:hover { background: #fafbfd; }
 #p1-feedback { position:fixed; z-index:10000; top:18px; left:50%; transform:translateX(-50%); width:min(680px,calc(100vw - 28px)); padding:13px 18px; border-radius:12px; color:#fff; background:#176b46; box-shadow:0 10px 32px rgba(0,0,0,.28); font-size:14px; font-weight:650; text-align:center; }
 #p1-feedback.error { background:#a72b2b; }
 #p1-feedback[hidden] { display:none; }
+#inpatient-priority-records td:last-child .actions,
+#inpatient-priority-list-records td:last-child .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:250px; }
+#inpatient-priority-records td:last-child .actions .btn,
+#inpatient-priority-list-records td:last-child .actions .btn { flex:0 0 auto; }
+#api-reception-records.scroll { max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
+#api-reception-records.scroll table { width:100%; min-width:1160px; table-layout:fixed; }
+#api-reception-records th, #api-reception-records td { vertical-align:middle; overflow-wrap:anywhere; }
+#api-reception-records th:nth-child(1), #api-reception-records td:nth-child(1) { width:100px; }
+#api-reception-records th:nth-child(2), #api-reception-records td:nth-child(2) { width:130px; }
+#api-reception-records th:nth-child(3), #api-reception-records td:nth-child(3) { width:125px; }
+#api-reception-records th:nth-child(4), #api-reception-records td:nth-child(4) { width:180px; }
+#api-reception-records th:nth-child(5), #api-reception-records td:nth-child(5) { width:130px; }
+#api-reception-records th:nth-child(6), #api-reception-records td:nth-child(6) { width:135px; }
+#api-reception-records th:last-child, #api-reception-records td:last-child { width:360px; min-width:360px; }
+#api-reception-records td:last-child .actions,
+#api-visit-records td:last-child .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; width:100%; }
+#api-reception-records td:last-child .actions .inp { flex:1 1 145px; width:auto; min-width:135px; max-width:190px; }
+#api-reception-records td:last-child .actions .btn,
+#api-visit-records td:last-child .actions .btn { flex:0 0 auto; }
 #reception-intake-records.scroll table { min-width:1120px; }
 #reception-intake-records th, #reception-intake-records td { white-space:normal; vertical-align:middle; overflow-wrap:anywhere; }
 #reception-intake-records th:last-child, #reception-intake-records td:last-child { width:250px; }

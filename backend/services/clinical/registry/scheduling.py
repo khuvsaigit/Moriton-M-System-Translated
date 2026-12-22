@@ -392,6 +392,8 @@ def assign_appointment(*, appointment_id: UUID, organization_id: UUID, branch_id
                 "resource_id": str(resource_id) if resource_id else None,
                 "reason": reason.strip(), "approval_required": appointment.assignment_pending,
                 "conflict_warnings": warnings})
+        _queue_appointment_integrations(organization_id=organization_id, branch_id=branch_id,
+            appointment=appointment, event="assigned")
         return appointment
 
 

@@ -103,9 +103,27 @@ function initialize() {
   let client, session, profile = null, cursor = null, branchTimezone = 'Asia/Ulaanbaatar', screeningForms = [], screeningVisits = [];
   let clinicalVisits = [], currentClinicalNote = null;
   let inpatientEpisodes = [];
+  let feedbackTimer = null;
+  let feedbackRevision = 0;
   const can = (permission) => session?.permissions.includes(permission);
   const element = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = String(text); return node; };
-  function message(text, error = false) { $('p1-status').textContent = text; $('p1-status').className = error ? 'error' : 'ok'; }
+  const feedback = element('div'); feedback.id = 'p1-feedback'; feedback.hidden = true;
+  feedback.setAttribute('role', 'status'); feedback.setAttribute('aria-live', 'polite'); document.body.append(feedback);
+  function message(text, error = false) {
+    feedbackRevision += 1;
+    $('p1-status').textContent = text; $('p1-status').className = error ? 'error' : 'ok';
+    feedback.textContent = text; feedback.hidden = !text; feedback.className = error ? 'error' : 'ok';
+    feedback.setAttribute('role', error ? 'alert' : 'status');
+    clearTimeout(feedbackTimer);
+    if (!error && text) feedbackTimer = setTimeout(() => { feedback.hidden = true; }, 9000);
+  }
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    message(reason instanceof Error ? reason.message : String(reason || 'An action failed unexpectedly.'), true);
+  });
+  window.addEventListener('error', (event) => {
+    if (event.message) message(`The page could not complete an action: ${event.message}`, true);
+  });
   function clearSession() {
     session = null; profile = null; cursor = null;
     window.p1ClinicalApi = null;
@@ -166,6 +184,7 @@ function initialize() {
           : active === 'page-exam' && !$('screening-area').hidden ? $('screening-status')
             : active === 'page-pharmacy' && !$('p1-pharmacy-area').hidden ? $('p1-pharmacy-status') : $('p1-status');
       target.textContent = error.message; target.className = 'p1-api-status error';
+      message(error.message || 'The action could not be completed. Please try again.', true);
     }
   }
   const values = (form) => Object.fromEntries(new FormData(form).entries());
@@ -225,7 +244,11 @@ function initialize() {
   }
   function button(label, action) {
     const b = element('button', label); b.type = 'button'; b.className = 'btn btn-xs';
-    b.addEventListener('click', () => run(async () => { b.disabled = true; try { await action(); } finally { b.disabled = false; } }));
+    b.addEventListener('click', () => run(async () => {
+      b.disabled = true; const priorFeedback = feedbackRevision;
+      try { const result = await action(); if (result !== false && feedbackRevision === priorFeedback) message('Action completed successfully.'); }
+      finally { b.disabled = false; }
+    }));
     return b;
   }
   function actionDialog(title, fields, submitLabel = 'Save') {
@@ -463,7 +486,7 @@ function initialize() {
               { name: 'qualification_codes', label: 'Required qualification codes (comma separated)', value: row.qualification_codes.join(',') },
               { name: 'required_resource_type', label: 'Required resource type (blank for none)', value: row.required_resource_type || '' },
             ], 'Save rules');
-            if (!answers) return;
+            if (!answers) return false;
             await client.request(`/api/v1/appointment-configuration/service/${row.id}`, { method: 'PATCH', body: {
               expected_version: row.version, display_name: answers.display_name, duration_minutes: Number(answers.duration_minutes),
               preparation_minutes: Number(answers.preparation_minutes), recovery_minutes: Number(answers.recovery_minutes),
@@ -485,7 +508,7 @@ function initialize() {
           const answers = await actionDialog('Set working-hours end date', [
             { name: 'effective_until', label: 'Last date this rule applies', type: 'date', value: row.effective_until || '', required: true },
           ]);
-          if (!answers) return;
+          if (!answers) return false;
           await client.request(`/api/v1/appointment-configuration/working-hours/${row.id}`, { method: 'PATCH', body: { effective_until: answers.effective_until, expected_version: row.version } });
           await loadSchedule(); message('Working-hours effective date updated and audited.');
         }));
@@ -515,7 +538,7 @@ function initialize() {
                 options: [{ value: 'CANCELLED', label: 'Cancelled; follow-up required' },
                   { value: 'CLOSED_NOT_PROCEEDING', label: 'Closed — not proceeding' }] },
             ], 'Cancel appointment');
-            if (!answers) return;
+            if (!answers) return false;
             body.requester = answers.requester; body.outcome = answers.outcome;
           }
           if (action === 'reschedule') { body.starts_at = iso($('new-start').value); body.ends_at = iso($('new-end').value); }
@@ -529,7 +552,7 @@ function initialize() {
               { name: 'follow_up_due_at', label: 'Follow-up due (only for contact/appointment required)',
                 placeholder: '2026-12-26T10:00:00+08:00', help: 'Enter an ISO timestamp with a UTC offset when follow-up is required.' },
             ], 'Complete visit');
-            if (!answers) return;
+            if (!answers) return false;
             body.disposition = answers.disposition; body.notes = answers.notes;
             if (['CONTACT_REQUIRED', 'APPOINTMENT_REQUIRED'].includes(body.disposition)) {
               if (!answers.follow_up_due_at) throw new Error('A follow-up due date is required for this outcome.');
@@ -538,7 +561,7 @@ function initialize() {
           }
           if (action === 'no_show') {
             const answers = await actionDialog('Record no-show', [{ name: 'notes', label: 'No-show notes', type: 'textarea', maxLength: 4000 }], 'Record no-show');
-            if (!answers) return;
+            if (!answers) return false;
             body.notes = answers.notes;
           }
           await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body });
@@ -555,13 +578,13 @@ function initialize() {
         if (row.assignment_pending && can('appointment.assignment_approve')) {
           actions.append(button('Approve assignment', async () => {
             const answers = await actionDialog('Approve veterinarian assignment', [{ name: 'reason', label: 'Approval reason', required: true, maxLength: 1000 }], 'Approve');
-            if (!answers) return;
+            if (!answers) return false;
             await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'approve', reason: answers.reason, expected_version: row.version } });
             await loadSchedule(); message('Veterinarian assignment approved and audited.');
           }));
           actions.append(button('Reject assignment', async () => {
             const answers = await actionDialog('Reject veterinarian assignment', [{ name: 'reason', label: 'Rejection reason', required: true, maxLength: 1000 }], 'Reject assignment');
-            if (!answers) return;
+            if (!answers) return false;
             await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: { action: 'approve_assignment', decision: 'reject', reason: answers.reason, expected_version: row.version } });
             await loadSchedule(); message('Assignment rejected and returned to the unassigned queue.');
           }));
@@ -575,7 +598,7 @@ function initialize() {
           if (row.resource_id) resource.value = row.resource_id;
           actions.append(staff, resource, button('Assign / reassign', async () => {
             const answers = await actionDialog('Assign or reassign veterinarian', [{ name: 'reason', label: 'Reason', required: true, maxLength: 1000 }], 'Save assignment');
-            if (!answers) return;
+            if (!answers) return false;
             await client.request(`/api/v1/appointments/${row.id}/actions`, { method: 'POST', body: {
               action: 'assign', practitioner_id: staff.value || null, resource_id: resource.value || null,
               expected_version: row.version, reason: answers.reason,
@@ -597,7 +620,7 @@ function initialize() {
         const actions = element('div'); actions.className = 'actions';
         if (can('appointment.complete')) actions.append(button('Complete follow-up', async () => {
           const answers = await actionDialog('Complete follow-up', [{ name: 'reason', label: 'Completion note / reason', required: true, maxLength: 1000 }], 'Complete follow-up');
-          if (!answers) return;
+          if (!answers) return false;
           await client.request(`/api/v1/appointments/${item.appointment.id}/actions`, { method: 'POST', body: {
             action: 'follow_up_complete', expected_version: item.appointment.version, reason: answers.reason,
           } });
@@ -710,7 +733,7 @@ function initialize() {
           options: [{ value: '', label: 'Choose a veterinarian…' }, ...suggestions.items.map((item) => ({
             value: item.practitioner_id, label: `${item.display_name}${item.continuity_match ? ' · current veterinarian' : ''} · active inpatients ${item.active_inpatient_count} · upcoming appointments ${item.upcoming_appointment_count}${item.eligible ? '' : ' · missing required qualification'}`,
           }))] }, { name: 'reason', label: 'Assignment reason', maxLength: 1000 }], 'Assign');
-        if (!answers) return;
+        if (!answers) return false;
         const practitioner = suggestions.items.find((item) => item.practitioner_id === answers.practitioner_id);
         if (!practitioner) return;
         if (!practitioner.eligible) { message('This veterinarian is missing a configured required qualification.'); return; }
@@ -724,7 +747,7 @@ function initialize() {
             value: assessment.recommended_priority, options: ['P1','P2','P3','P4'].map((value) => ({ value, label: value })) },
           { name: 'reason', label: 'Reason if changing the recommendation', type: 'textarea', maxLength: 1000 },
         ], 'Record review');
-        if (!answers) return;
+        if (!answers) return false;
         const value = answers.priority;
         if (value !== assessment.recommended_priority && !answers.reason) throw new Error('Enter a reason when overriding the recommendation.');
         await client.request(`/api/v1/inpatient/assessments/${assessment.id}/review`, { method: 'POST', body: { priority: value, reason: answers.reason } });
@@ -733,7 +756,7 @@ function initialize() {
       if (can('inpatient.flags.chief_veterinarian') || can('inpatient.flags.manage')) actions.append(button('Edit commercial flags', async () => {
         const answers = await actionDialog('Edit commercial flags', [{ name: 'flags', label: 'Flags (comma separated)', value: row.commercial_flags.join(','),
           help: 'Supported examples: PUREBRED, RACEHORSE, VIP_OWNER.' }]);
-        if (!answers) return;
+        if (!answers) return false;
         const flags = answers.flags.split(',').map((flag) => flag.trim().toUpperCase()).filter(Boolean);
         await client.request(`/api/v1/inpatient/episodes/${row.id}/actions`, { method: 'POST', body: {
           action: 'commercial_flags', flags, expected_version: row.version,
@@ -896,7 +919,7 @@ function initialize() {
   async function showLeadTimeline(lead) {
     $('lead-timeline-lead').value = lead.id;
     const result = await client.request(`/api/v1/leads/${lead.id}/activities`);
-    table('lead-timeline', ['Time', 'Activity', 'Actor', 'Contact', 'Outcome / status', 'Notes / reason', 'Next action'], result.items.map((row) => [
+      table('lead-timeline', ['Time', 'Activity', 'Staff member', 'Contact', 'Outcome / status', 'Notes / reason', 'Next action'], result.items.map((row) => [
       row.occurred_at, row.kind, row.actor_name || row.actor_id || 'System', row.channel || '—', row.outcome || [row.from_status, row.to_status].filter(Boolean).join(' → ') || '—',
       row.notes || (Object.keys(row.details || {}).length ? JSON.stringify(row.details) : '—'), [row.next_action, row.next_contact_at].filter(Boolean).join(' · ') || '—',
     ]));
@@ -985,7 +1008,7 @@ function initialize() {
       (result.status_choices || []).forEach((choice) => $('lead-status-filter').add(new Option(choice.label, choice.value)));
       $('lead-status-filter').value = selectedStatus;
       $('lead-status').textContent = 'Showing branch-scoped leads.';
-      table('lead-records', ['Lead ID / contact', 'Branch', 'Horse', 'Source', 'Status / attendance', 'Follow-up / age', 'Assigned actor ID', 'Service / request', 'Contact / next follow-up', 'Intakes / appointments', 'Closure reason', 'Actions'], leadRows.map((row) => {
+      table('lead-records', ['Lead ID / contact', 'Branch', 'Horse', 'Source', 'Status / attendance', 'Follow-up / age', 'Assigned staff', 'Service / request', 'Contact / next follow-up', 'Intakes / appointments', 'Closure reason', 'Actions'], leadRows.map((row) => {
         const actions = element('div'); actions.className = 'actions';
         if (can('lead.update') && leadEditableChoices.some((choice) => choice.value === row.status)) {
           const select = element('select'); select.className = 'inp';
@@ -994,7 +1017,7 @@ function initialize() {
           actions.append(select, button('Save status', async () => {
             const body = { status: select.value, expected_version: row.version };
             const answers = await actionDialog('Change lead status', [{ name: 'reason', label: 'Reason for this status change', type: 'textarea', required: true, maxLength: 1000 }], 'Save status');
-            if (!answers) return;
+            if (!answers) return false;
             body.reason = answers.reason;
             if (select.value === 'CLOSED') {
               body.closure_reason = body.reason;
@@ -1123,7 +1146,7 @@ function initialize() {
           if (task.review_label && task.review_label !== 'unreviewed') label.value = task.review_label;
           actions.append(label, button('Classify', async () => {
             const answers = await actionDialog('Classify intake', [{ name: 'reason', label: 'Why is this intake being classified?', type: 'textarea', required: true, maxLength: 1000 }]);
-            if (!answers) return;
+            if (!answers) return false;
             await client.request(`/api/v1/reception/tasks/${task.id}/actions`, { method: 'POST', body: {
               action: 'classify', label: label.value, reason: answers.reason, expected_version: task.version,
             } });
@@ -1132,7 +1155,7 @@ function initialize() {
           if (task.status !== 'resolved') actions.append(button('Resolve enquiry', async () => {
             if (!['general_enquiry', 'unrelated'].includes(label.value)) throw new Error('Choose General enquiry or Unrelated first.');
             const answers = await actionDialog('Resolve enquiry', [{ name: 'reason', label: `Reason for resolving this ${label.value.replace('_', ' ')}?`, type: 'textarea', required: true, maxLength: 1000 }], 'Resolve intake');
-            if (!answers) return;
+            if (!answers) return false;
             await client.request(`/api/v1/reception/tasks/${task.id}/actions`, { method: 'POST', body: {
               action: 'resolve_enquiry', outcome: label.value, reason: answers.reason, expected_version: task.version,
             } });
@@ -1270,7 +1293,7 @@ function initialize() {
     heading.addEventListener('click', toggle);
     heading.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); } });
   });
-  function form(id, handler) { $(id).addEventListener('submit', (event) => { event.preventDefault(); run(async () => { const submit = $(id).querySelector('button'); submit.disabled = true; try { await handler(values($(id))); } finally { submit.disabled = false; } }); }); }
+  function form(id, handler) { $(id).addEventListener('submit', (event) => { event.preventDefault(); run(async () => { const submit = $(id).querySelector('button'); const priorFeedback = feedbackRevision; submit.disabled = true; try { await handler(values($(id))); if (feedbackRevision === priorFeedback) message('Changes saved successfully.'); } finally { submit.disabled = false; } }); }); }
   async function connectSession() {
     clearSession();
     const uatAuth = window.moritonUatAuth;

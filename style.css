@@ -1634,12 +1634,17 @@ tbody tr:hover { background: #fafbfd; }
 #appointment-slot-records.scroll { width:100%; max-width:100%; max-height:390px; overflow:auto; overscroll-behavior:contain; }
 #appointment-slot-records table { width:100%; min-width:760px; }
 #appointment-slot-records th { top:0; z-index:2; }
-.p1-action-dialog { width:min(560px,calc(100vw - 32px)); max-height:min(86vh,760px); padding:0; border:1px solid var(--border); border-radius:16px; color:var(--ink); background:var(--card,#fff); box-shadow:0 24px 80px rgba(8,24,39,.28); }
+.p1-action-dialog { position:fixed; inset:50% auto auto 50%; transform:translate(-50%,-50%); margin:0; width:min(560px,calc(100vw - 32px)); max-height:min(86vh,760px); padding:0; border:1px solid var(--border); border-radius:16px; color:var(--ink); background:var(--card,#fff); box-shadow:0 24px 80px rgba(8,24,39,.28); }
 .p1-action-dialog::backdrop { background:rgba(5,24,39,.54); backdrop-filter:blur(2px); }
-.p1-action-dialog-form { display:grid; gap:14px; padding:22px; overflow:auto; }
+.p1-action-dialog-form { display:grid; gap:14px; max-height:min(86vh,760px); padding:22px; overflow:auto; }
 .p1-action-dialog-form h2 { margin:0 0 4px; font-size:20px; }
 .p1-action-dialog-form .fld { display:grid; gap:6px; min-width:0; }
 .p1-action-dialog-actions { display:flex; justify-content:flex-end; gap:10px; padding-top:4px; }
+#appointment-records td:last-child .actions, #appointment-follow-ups td:last-child .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:145px; }
+#appointment-records td:last-child .actions .btn, #appointment-follow-ups td:last-child .actions .btn { flex:0 0 auto; }
+#p1-feedback { position:fixed; z-index:10000; top:18px; left:50%; transform:translateX(-50%); width:min(680px,calc(100vw - 28px)); padding:13px 18px; border-radius:12px; color:#fff; background:#176b46; box-shadow:0 10px 32px rgba(0,0,0,.28); font-size:14px; font-weight:650; text-align:center; }
+#p1-feedback.error { background:#a72b2b; }
+#p1-feedback[hidden] { display:none; }
 #reception-intake-records.scroll table { min-width:1120px; }
 #reception-intake-records th, #reception-intake-records td { white-space:normal; vertical-align:middle; overflow-wrap:anywhere; }
 #reception-intake-records th:last-child, #reception-intake-records td:last-child { width:250px; }

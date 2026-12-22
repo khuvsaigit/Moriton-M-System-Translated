@@ -1007,8 +1007,8 @@
               <div class="fld"><label>Search caller, phone, reason or service</label><input class="inp" id="intake-search" type="search"></div>
               <div class="fld"><label>Processing status</label><select class="inp" id="intake-status-filter"><option value="">All intakes</option><option value="new">New</option><option value="assigned">Assigned</option><option value="linked">Linked</option><option value="resolved">Resolved</option></select></div>
               <div class="fld"><label>Reception owner (actor ID)</label><input class="inp" id="intake-assignee-filter" placeholder="Optional user ID"></div>
-              <div class="fld"><label>Submitted after (with UTC offset)</label><input class="inp" id="intake-after-filter" placeholder="2026-12-01T00:00:00+08:00"></div>
-              <div class="fld"><label>Submitted before (with UTC offset)</label><input class="inp" id="intake-before-filter" placeholder="2026-12-31T23:59:59+08:00"></div>
+              <div class="fld"><label>Submitted after (branch local time)</label><input class="inp" id="intake-after-filter" type="datetime-local"></div>
+              <div class="fld"><label>Submitted before (branch local time)</label><input class="inp" id="intake-before-filter" type="datetime-local"></div>
               <div class="fld"><label>Follow-up</label><select class="inp" id="intake-overdue-filter"><option value="">All</option><option value="true">Overdue only</option></select></div>
             </div>
             <div class="row" style="justify-content:flex-end;margin-bottom:8px"><button type="button" class="btn btn-sm" id="reception-intake-refresh">Refresh queue</button></div>
@@ -1040,7 +1040,7 @@
                 <div class="fld"><label>Outcome</label><input class="inp" name="outcome" maxlength="80" required></div>
                 <div class="fld"><label>Next action</label><input class="inp" name="next_action" maxlength="240"></div>
                 <div class="fld"><label>Notes</label><textarea class="inp" name="notes" maxlength="4000" rows="3"></textarea></div>
-                <div class="fld"><label>Next contact date/time (include UTC offset)</label><input class="inp" name="next_contact_at" type="text" placeholder="2026-12-11T10:00:00+08:00"></div>
+                <div class="fld"><label>Next contact date/time (branch local time)</label><input class="inp" name="next_contact_at" type="datetime-local"></div>
                 <div class="wb-form-actions"><button class="btn" type="submit">Save contact attempt</button></div>
               </form>
             </div>

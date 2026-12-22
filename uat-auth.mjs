@@ -52,6 +52,52 @@ if (isUatMode && isConfigured) {
   let accessToken = '';
   let expiresAt = 0;
   let grantedScopes = new Set();
+  let refreshToken = '';
+  const persistedSessionKey = 'moriton.uat.session';
+
+  function saveSession() {
+    if (!refreshToken) return;
+    try { sessionStorage.setItem(persistedSessionKey, JSON.stringify({
+      refresh_token: refreshToken, scopes: [...grantedScopes],
+    })); } catch { /* session restoration is optional when browser storage is unavailable */ }
+  }
+  function clearPersistedSession() {
+    accessToken = ''; expiresAt = 0; grantedScopes = new Set(); refreshToken = '';
+    try { sessionStorage.removeItem(persistedSessionKey); } catch { /* storage may be unavailable */ }
+  }
+  function acceptTokenResponse(result, fallbackScopes = []) {
+    if (!result?.access_token) throw new Error('Cognito did not issue an access token. Please sign in again.');
+    accessToken = result.access_token;
+    expiresAt = Date.now() + (Number(result.expires_in || 3600) * 1000);
+    grantedScopes = new Set(String(result.scope || fallbackScopes.join(' ')).split(/\s+/).filter(Boolean));
+    if (result.refresh_token) refreshToken = result.refresh_token;
+    saveSession();
+  }
+  async function refreshAccessToken() {
+    if (!refreshToken) return false;
+    const response = await fetch(new URL('/oauth2/token', authDomain), { method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', client_id: config.clientId,
+        refresh_token: refreshToken }),
+      credentials: 'omit', cache: 'no-store', redirect: 'error' });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.access_token) {
+      clearPersistedSession();
+      return false;
+    }
+    const previousScopes = [...grantedScopes];
+    acceptTokenResponse(result, previousScopes.length ? previousScopes : (config.scopes || ['openid', 'email']));
+    return true;
+  }
+  async function restoreSession() {
+    let stored;
+    try { stored = JSON.parse(sessionStorage.getItem(persistedSessionKey) || 'null'); }
+    catch { clearPersistedSession(); return false; }
+    if (!stored?.refresh_token) return false;
+    refreshToken = stored.refresh_token;
+    grantedScopes = new Set(Array.isArray(stored.scopes) ? stored.scopes : (config.scopes || ['openid', 'email']));
+    return refreshAccessToken();
+  }
 
   async function signIn() {
     const verifier = randomVerifier();
@@ -85,15 +131,14 @@ if (isUatMode && isConfigured) {
       credentials: 'omit', cache: 'no-store', redirect: 'error' });
     const result = await response.json();
     if (!response.ok || !result.access_token) throw new Error('Cognito did not issue an access token. Check the app client callback URL, scopes, and PKCE settings.');
-    accessToken = result.access_token;
-    expiresAt = Date.now() + (Number(result.expires_in || 3600) * 1000);
-    grantedScopes = new Set(String(result.scope || (config.scopes || ['openid', 'email']).join(' ')).split(/\s+/).filter(Boolean));
+    acceptTokenResponse(result, config.scopes || ['openid', 'email']);
     history.replaceState({}, document.title, location.pathname + location.hash);
     return true;
   }
 
   async function getAccessToken() {
-    if (!accessToken || Date.now() >= expiresAt - 30000) throw new Error('Your UAT sign-in has expired. Sign in again.');
+    if ((!accessToken || Date.now() >= expiresAt - 30000) && !(await refreshAccessToken()))
+      throw new Error('Your UAT sign-in has expired. Sign in again.');
     return accessToken;
   }
   function requireUserProfileScope() {
@@ -132,7 +177,7 @@ if (isUatMode && isConfigured) {
     return identityCall('ConfirmForgotPassword', { ClientId: config.clientId, Username: username, ConfirmationCode: code, Password: password });
   }
   function signOut() {
-    accessToken = ''; expiresAt = 0; grantedScopes = new Set();
+    clearPersistedSession();
     const url = new URL('/logout', authDomain);
     url.search = new URLSearchParams({ client_id: config.clientId, logout_uri: config.redirectUri }).toString();
     location.assign(url);
@@ -183,17 +228,22 @@ if (isUatMode && isConfigured) {
       '#page-leads .p1-api-connection{display:none!important}',
     ].join('');
     document.head.append(uatStyles);
+    const activateUatSession = () => {
+      document.getElementById('login').classList.add('hide');
+      document.getElementById('app').style.display = 'flex';
+      document.body.classList.add('p1-active');
+      document.getElementById('p1-connect-card').hidden = true;
+      document.getElementById('page-leads').prepend(document.getElementById('p1-status'));
+      document.getElementById('p1-api-base').value = '';
+      document.getElementById('p1-identity').textContent = 'Authenticated with Moriton UAT identity provider.';
+      document.getElementById('p1-api-state').textContent = 'Connecting securely…';
+      window.dispatchEvent(new Event('moriton-uat-authenticated'));
+    };
     try {
-      if (await finishRedirect()) {
-        document.getElementById('login').classList.add('hide');
-        document.getElementById('app').style.display = 'flex';
-        document.body.classList.add('p1-active');
-        document.getElementById('p1-connect-card').hidden = true;
-        document.getElementById('page-leads').prepend(document.getElementById('p1-status'));
-        document.getElementById('p1-api-base').value = '';
-        document.getElementById('p1-identity').textContent = 'Authenticated with Moriton UAT identity provider.';
-        document.getElementById('p1-api-state').textContent = 'Connecting securely…';
-        window.dispatchEvent(new Event('moriton-uat-authenticated'));
+      const signedInFromRedirect = await finishRedirect();
+      const restored = signedInFromRedirect || await restoreSession();
+      if (restored) {
+        activateUatSession();
       } else {
         // Remove any persisted legacy login from this browser before the UAT shell is shown.
         try { localStorage.removeItem('mt_user'); } catch { /* storage may be disabled */ }

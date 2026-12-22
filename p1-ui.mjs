@@ -555,14 +555,14 @@ function initialize() {
                   { value: 'CONTACT_REQUIRED', label: 'Contact required' }, { value: 'APPOINTMENT_REQUIRED', label: 'Appointment required' },
                   { value: 'INPATIENT', label: 'Inpatient admission' }, { value: 'REFERRED', label: 'Referred elsewhere' }] },
               { name: 'notes', label: 'Completion notes', type: 'textarea', maxLength: 4000 },
-              { name: 'follow_up_due_at', label: 'Follow-up due (only for contact/appointment required)',
-                placeholder: '2026-12-26T10:00:00+08:00', help: 'Enter an ISO timestamp with a UTC offset when follow-up is required.' },
+              { name: 'follow_up_due_at', label: 'Follow-up due (branch local time; required for contact/appointment follow-up)',
+                type: 'datetime-local', value: localValue(new Date(Date.now() + 24 * 60 * 60 * 1000)) },
             ], 'Complete visit');
             if (!answers) return false;
             body.disposition = answers.disposition; body.notes = answers.notes;
             if (['CONTACT_REQUIRED', 'APPOINTMENT_REQUIRED'].includes(body.disposition)) {
               if (!answers.follow_up_due_at) throw new Error('A follow-up due date is required for this outcome.');
-              body.follow_up_due_at = answers.follow_up_due_at;
+              body.follow_up_due_at = iso(answers.follow_up_due_at);
             }
           }
           if (action === 'no_show') {
@@ -948,8 +948,8 @@ function initialize() {
       if ($('intake-search').value.trim()) intakeQuery.set('q', $('intake-search').value.trim());
       if ($('intake-status-filter').value) intakeQuery.set('status', $('intake-status-filter').value);
       if ($('intake-assignee-filter').value.trim()) intakeQuery.set('assigned_to', $('intake-assignee-filter').value.trim());
-      if ($('intake-after-filter').value.trim()) intakeQuery.set('submitted_after', $('intake-after-filter').value.trim());
-      if ($('intake-before-filter').value.trim()) intakeQuery.set('submitted_before', $('intake-before-filter').value.trim());
+      if ($('intake-after-filter').value) intakeQuery.set('submitted_after', iso($('intake-after-filter').value));
+      if ($('intake-before-filter').value) intakeQuery.set('submitted_before', iso($('intake-before-filter').value));
       if ($('intake-overdue-filter').value) intakeQuery.set('overdue', $('intake-overdue-filter').value);
       const tasks = await client.request('/api/v1/reception/tasks' + (intakeQuery.size ? `?${intakeQuery}` : ''));
       receptionRows = tasks.items || [];
@@ -1515,7 +1515,7 @@ function initialize() {
   });
   form('lead-activity-form', async (body) => {
     const leadId = body.lead_id; delete body.lead_id;
-    if (!body.next_contact_at) delete body.next_contact_at;
+    if (body.next_contact_at) body.next_contact_at = iso(body.next_contact_at); else delete body.next_contact_at;
     const result = await client.request(`/api/v1/leads/${leadId}/activities`, { method: 'POST', body });
     const lead = leadRows.find((row) => row.id === leadId); if (lead) await showLeadTimeline(lead);
     $('lead-activity-form').reset(); message(`Contact attempt recorded at ${result.occurred_at}.`);

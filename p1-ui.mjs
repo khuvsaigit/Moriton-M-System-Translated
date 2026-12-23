@@ -1035,12 +1035,13 @@ function initialize() {
         } else if (can('lead.update')) actions.append(element('span', 'Status follows appointment/visit workflow or approved closure rules.'));
         if (can('lead.assign')) {
           const select = element('select'); select.className = 'inp';
-          select.add(new Option('Select assignee', ''));
+          select.add(new Option('Unassigned', ''));
           leadAssignees.forEach((person) => select.add(new Option(`${person.display_name || person.actor_id} · ${(person.roles || []).join(', ')}`, person.actor_id)));
           if (row.assigned_to && leadAssignees.some((person) => person.actor_id === row.assigned_to)) select.value = row.assigned_to;
           actions.append(select, button('Assign', async () => {
-            if (!select.value) throw new Error('Choose an active branch member with lead.read access.');
-            await client.request(`/api/v1/leads/${row.id}`, { method: 'PATCH', body: { assigned_to: select.value, expected_version: row.version } });
+            const answers = await actionDialog('Assign or reassign lead', [{ name: 'assignment_reason', label: 'Reason for this assignment or reassignment', type: 'textarea', required: true, maxLength: 1000 }], 'Save assignment');
+            if (!answers) return false;
+            await client.request(`/api/v1/leads/${row.id}`, { method: 'PATCH', body: { assigned_to: select.value, assignment_reason: answers.assignment_reason, expected_version: row.version } });
             await loadLeadManagement(); message('Lead assignment saved and recorded in the audit history.');
           }));
         }
@@ -1050,7 +1051,8 @@ function initialize() {
           `${row.follow_up_status || (row.overdue_follow_up ? 'OVERDUE' : 'NONE')} · ${row.age_hours ?? '—'}h`, row.assigned_to_name || row.assigned_to || 'Unassigned',
           [row.request_type, row.requested_service, row.summary].filter(Boolean).join(' · ') || '—',
           `${row.last_contact_at || 'No contact recorded'} · ${row.overdue_follow_up ? 'OVERDUE: ' : ''}${row.next_contact_at || 'No follow-up date'}`,
-          `${row.intake_count} intakes · ${row.appointment_count} appointments · ${row.contact_attempt_count} contacts`, row.closure_reason || '—', actions];
+          `${row.intake_count} intakes · ${row.appointment_count} appointments · ${row.contact_attempt_count} contacts`,
+          [row.closure_reason, row.closed_by_name ? `Closed by ${row.closed_by_name}` : '', row.closed_at ? `at ${row.closed_at}` : '', row.reopened_at ? `Reopened ${row.reopened_at}` : ''].filter(Boolean).join(' · ') || '—', actions];
       }));
     }
     populateLeadChoices();

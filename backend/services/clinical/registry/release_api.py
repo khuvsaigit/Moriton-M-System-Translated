@@ -960,6 +960,16 @@ def _lead_json(row):
     appointments = list(row.appointments.order_by("starts_at", "id"))
     now = timezone.now()
     latest_appointment = max(appointments, key=lambda item: (item.updated_at, str(item.id)), default=None)
+    status_events = list(row.activities.filter(kind__in=["status_changed", "appointment_status_reconciled"])
+                         .order_by("occurred_at", "id"))
+    closure_event = next((item for item in reversed(status_events)
+                          if item.to_status in {Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING,
+                                                Lead.Status.ENQUIRY_ANSWERED}), None)
+    reopen_event = next((item for item in reversed(status_events)
+                         if item.from_status in {Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING,
+                                                 Lead.Status.ENQUIRY_ANSWERED}
+                         and item.to_status not in {Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING,
+                                                   Lead.Status.ENQUIRY_ANSWERED}), None)
     attendance_status = ("ARRIVED" if any(item.status in {Appointment.Status.ARRIVED, Appointment.Status.IN_PROGRESS}
         for item in appointments) else latest_appointment.status if latest_appointment else "NOT_SCHEDULED")
     assigned_name = ServiceMembership.objects.filter(organization_id=row.organization_id,
@@ -978,6 +988,17 @@ def _lead_json(row):
         "assigned_to": str(row.assigned_to) if row.assigned_to else None,
         "assigned_to_name": assigned_name,
         "closure_reason": row.closure_reason, "version": row.version,
+        "closed_at": closure_event.occurred_at.isoformat() if closure_event and row.status in {
+            Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING, Lead.Status.ENQUIRY_ANSWERED} else None,
+        "closed_by": str(closure_event.actor_id) if closure_event and row.status in {
+            Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING, Lead.Status.ENQUIRY_ANSWERED} and closure_event.actor_id else None,
+        "closed_by_name": ServiceMembership.objects.filter(organization_id=row.organization_id,
+            branch_id=row.branch_id, actor_id=closure_event.actor_id, active=True).exclude(
+                display_name="").values_list("display_name", flat=True).first()
+            if closure_event and closure_event.actor_id and row.status in {
+                Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING, Lead.Status.ENQUIRY_ANSWERED} else None,
+        "reopened_at": reopen_event.occurred_at.isoformat() if reopen_event else None,
+        "reopened_by": str(reopen_event.actor_id) if reopen_event and reopen_event.actor_id else None,
         "attendance_status": attendance_status,
         "follow_up_status": "OVERDUE" if latest_contact and latest_contact.next_contact_at and latest_contact.next_contact_at < now else
             "SCHEDULED" if latest_contact and latest_contact.next_contact_at else "NONE",
@@ -1150,7 +1171,7 @@ class LeadUpdateView(APIView):
     def patch(self, request, lead_id):
         scope = _scope(request, "lead.update")
         data = request.data
-        allowed = {"status", "reason", "contact_name", "phone", "requested_service", "summary", "horse_id", "closure_reason", "request_type", "assigned_to"}
+        allowed = {"status", "reason", "contact_name", "phone", "requested_service", "summary", "horse_id", "closure_reason", "request_type", "assigned_to", "assignment_reason"}
         if set(data.keys()) - allowed - {"expected_version"}:
             raise ValidationError({"detail": "Unsupported lead fields were supplied."})
         if "expected_version" not in data or type(data.get("expected_version")) is not int:
@@ -1169,6 +1190,11 @@ class LeadUpdateView(APIView):
                 if (assign_scope.organization_id, assign_scope.branch_id) != (scope.organization_id, scope.branch_id):
                     raise PermissionDenied("Lead assignment must use the same authorized branch.")
                 target_actor = _uuid(data["assigned_to"], "assigned_to") if data["assigned_to"] else None
+                assignment_reason = str(data.get("assignment_reason", "")).strip()
+                if target_actor != row.assigned_to and not assignment_reason:
+                    raise ValidationError({"assignment_reason": "Enter a reason when assigning or reassigning a lead."})
+                if len(assignment_reason) > 1000:
+                    raise ValidationError({"assignment_reason": "Maximum length is 1000."})
                 if target_actor:
                     membership = ServiceMembership.objects.filter(
                         organization_id=scope.organization_id, branch_id=scope.branch_id,
@@ -1176,6 +1202,7 @@ class LeadUpdateView(APIView):
                     ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=timezone.now())).first()
                     if membership is None or "lead.read" not in (membership.permissions or []):
                         raise ValidationError({"assigned_to": "Choose an active branch member with lead.read access."})
+                previous_assignee = str(row.assigned_to) if row.assigned_to else None
                 row.assigned_to = target_actor
                 changed.append("assigned_to")
             if "request_type" in data:
@@ -1211,9 +1238,13 @@ class LeadUpdateView(APIView):
                 if len(status_reason) > 1000:
                     raise ValidationError({"reason": "Maximum length is 1000."})
                 closure_reason = str(data.get("closure_reason", row.closure_reason)).strip()
-                if status_value == Lead.Status.CLOSED and not closure_reason:
+                if status_value in {Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING,
+                                    Lead.Status.ENQUIRY_ANSWERED} and not closure_reason:
                     raise ValidationError({"closure_reason": "Enter a reason when closing a lead."})
                 row.status = status_value
+                if status_value in {Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING,
+                                    Lead.Status.ENQUIRY_ANSWERED}:
+                    row.closure_reason = str(data.get("closure_reason", status_reason)).strip()[:240]
                 changed.append("status")
             if not changed:
                 raise ValidationError({"detail": "Provide at least one field to update."})
@@ -1221,16 +1252,28 @@ class LeadUpdateView(APIView):
             row.save()
             LeadActivity.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
                 lead=row, actor_id=scope.actor_id,
-                kind="assigned" if "assigned_to" in changed else ("status_changed" if row.status != old_status else "updated"),
+                kind="status_changed" if row.status != old_status else ("assigned" if "assigned_to" in changed else "updated"),
                 from_status=old_status if row.status != old_status else "",
                 to_status=row.status if row.status != old_status else "",
                 details={"changed_fields": changed,
-                         "reason": str(data.get("reason", "")).strip() if row.status != old_status else ""})
+                         "reason": str(data.get("reason", "")).strip() if row.status != old_status else "",
+                         "previous_assignee": previous_assignee if "assigned_to" in changed else None,
+                         "assigned_to": str(row.assigned_to) if "assigned_to" in changed and row.assigned_to else None,
+                         "assignment_reason": str(data.get("assignment_reason", "")).strip() if "assigned_to" in changed else "",
+                         "closure_reason": row.closure_reason if row.status in {
+                             Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING,
+                             Lead.Status.ENQUIRY_ANSWERED} else ""})
             AuditEvent.objects.create(organization_id=scope.organization_id, branch_id=scope.branch_id,
                 actor_id=scope.actor_id, action="lead.updated", aggregate_type="lead", aggregate_id=row.id,
                 aggregate_version=row.version, correlation_id=row.id,
                 details={"changed_fields": changed, "from_status": old_status, "to_status": row.status,
-                         "reason": str(data.get("reason", "")).strip() if row.status != old_status else ""})
+                         "reason": str(data.get("reason", "")).strip() if row.status != old_status else "",
+                         "previous_assignee": previous_assignee if "assigned_to" in changed else None,
+                         "assigned_to": str(row.assigned_to) if "assigned_to" in changed and row.assigned_to else None,
+                         "assignment_reason": str(data.get("assignment_reason", "")).strip() if "assigned_to" in changed else "",
+                         "closure_reason": row.closure_reason if row.status in {
+                             Lead.Status.CLOSED, Lead.Status.NOT_PROCEEDING,
+                             Lead.Status.ENQUIRY_ANSWERED} else ""})
             result = _lead_json(row)
         return Response(result)
 

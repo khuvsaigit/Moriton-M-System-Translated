@@ -1631,9 +1631,23 @@ tbody tr:hover { background: #fafbfd; }
 .appointment-slot-panel { width:100%; min-width:0; border:1px solid var(--border); border-radius:10px; background:var(--card,#fff); }
 .appointment-slot-panel > summary { cursor:pointer; padding:12px 14px; color:var(--ink); font-weight:700; list-style-position:inside; }
 .appointment-slot-panel[open] > summary { border-bottom:1px solid var(--border); }
-#appointment-slot-records.scroll { width:100%; max-width:100%; max-height:390px; overflow:auto; overscroll-behavior:contain; }
-#appointment-slot-records table { width:100%; min-width:760px; }
-#appointment-slot-records th { top:0; z-index:2; }
+#appointment-slot-records.scroll { width:100%; max-width:100%; max-height:min(52vh,520px); overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; }
+.appointment-slot-list { display:grid; gap:8px; padding:10px; min-width:0; }
+.appointment-slot-choice {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px 14px;
+  width:100%; min-width:0; padding:12px 14px; border:1px solid var(--border); border-radius:10px;
+  background:var(--card,#fff); color:var(--ink); text-align:left; font:inherit; cursor:pointer;
+  transition:background-color .15s ease,border-color .15s ease,box-shadow .15s ease;
+}
+.appointment-slot-choice:hover, .appointment-slot-choice:focus-visible { border-color:var(--gold,#cda94f); background:#fbf8ef; box-shadow:0 2px 8px rgba(8,24,39,.08); outline:none; }
+.appointment-slot-choice > strong { min-width:0; overflow-wrap:anywhere; }
+.appointment-slot-choice-details { display:grid; grid-column:1; gap:3px; color:var(--muted,#697381); font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
+.appointment-slot-choice-action { grid-column:2; grid-row:1 / span 2; align-self:center; padding:7px 10px; border-radius:8px; background:#e9ebf2; color:var(--navy); font-size:12px; font-weight:700; white-space:nowrap; }
+@media (max-width:520px) {
+  .appointment-slot-choice { grid-template-columns:minmax(0,1fr); gap:7px; padding:11px; }
+  .appointment-slot-choice-details, .appointment-slot-choice-action { grid-column:1; grid-row:auto; }
+  .appointment-slot-choice-action { justify-self:start; }
+}
 .p1-action-dialog { position:fixed; inset:50% auto auto 50%; transform:translate(-50%,-50%); margin:0; width:min(560px,calc(100vw - 32px)); max-height:min(86vh,760px); padding:0; border:1px solid var(--border); border-radius:16px; color:var(--ink); background:var(--card,#fff); box-shadow:0 24px 80px rgba(8,24,39,.28); }
 .p1-action-dialog::backdrop { background:rgba(5,24,39,.54); backdrop-filter:blur(2px); }
 .p1-action-dialog-form { display:grid; gap:14px; max-height:min(86vh,760px); padding:22px; overflow:auto; }
@@ -1649,19 +1663,19 @@ tbody tr:hover { background: #fafbfd; }
 #inpatient-priority-list-records td:last-child .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:250px; }
 #inpatient-priority-records td:last-child .actions .btn,
 #inpatient-priority-list-records td:last-child .actions .btn { flex:0 0 auto; }
-#api-reception-records.scroll { max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
-#api-reception-records.scroll table { width:100%; min-width:1160px; table-layout:fixed; }
-#api-reception-records th, #api-reception-records td { vertical-align:middle; overflow-wrap:anywhere; }
+#api-reception-records.scroll { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
+#api-reception-records.scroll table { width:100%; min-width:1020px; table-layout:fixed; }
+#api-reception-records th, #api-reception-records td { vertical-align:top; white-space:normal !important; overflow-wrap:anywhere; word-break:normal; line-height:1.45; }
 #api-reception-records th:nth-child(1), #api-reception-records td:nth-child(1) { width:100px; }
-#api-reception-records th:nth-child(2), #api-reception-records td:nth-child(2) { width:130px; }
-#api-reception-records th:nth-child(3), #api-reception-records td:nth-child(3) { width:125px; }
-#api-reception-records th:nth-child(4), #api-reception-records td:nth-child(4) { width:180px; }
+#api-reception-records th:nth-child(2), #api-reception-records td:nth-child(2) { width:120px; }
+#api-reception-records th:nth-child(3), #api-reception-records td:nth-child(3) { width:115px; }
+#api-reception-records th:nth-child(4), #api-reception-records td:nth-child(4) { width:190px; }
 #api-reception-records th:nth-child(5), #api-reception-records td:nth-child(5) { width:130px; }
-#api-reception-records th:nth-child(6), #api-reception-records td:nth-child(6) { width:135px; }
-#api-reception-records th:last-child, #api-reception-records td:last-child { width:360px; min-width:360px; }
+#api-reception-records th:nth-child(6), #api-reception-records td:nth-child(6) { width:125px; }
+#api-reception-records th:last-child, #api-reception-records td:last-child { width:240px; min-width:240px; }
 #api-reception-records td:last-child .actions,
 #api-visit-records td:last-child .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; width:100%; }
-#api-reception-records td:last-child .actions .inp { flex:1 1 145px; width:auto; min-width:135px; max-width:190px; }
+#api-reception-records td:last-child .actions .inp { flex:1 1 140px; width:auto; min-width:120px; max-width:190px; }
 #api-reception-records td:last-child .actions .btn,
 #api-visit-records td:last-child .actions .btn { flex:0 0 auto; }
 #reception-intake-records.scroll table { min-width:1120px; }

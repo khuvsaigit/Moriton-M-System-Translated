@@ -1444,8 +1444,15 @@ function initialize() {
     if (supporting.length) query.set('supporting_staff_ids', supporting.join(','));
     $('appointment-slot-status').textContent = 'Checking combined duration, clinic shifts, qualifications, resources and hard overlaps…';
     const result = await client.request('/api/v1/appointment-availability?' + query);
-    table('appointment-slot-records', ['Slot (Mongolia time)', 'Eligible veterinarians', 'Available resources', 'Action'], result.items.map((slot) => {
-      const use = button('Use this slot', () => {
+    const slotList = element('div'); slotList.className = 'appointment-slot-list';
+    const formatSlotTime = (value) => new Intl.DateTimeFormat('en-GB', {
+      timeZone: result.timezone, dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23',
+    }).format(new Date(value));
+    result.items.forEach((slot) => {
+      const use = element('button', 'Use this slot');
+      use.type = 'button'; use.className = 'appointment-slot-choice';
+      use.setAttribute('aria-label', `Use appointment slot ${formatSlotTime(slot.starts_at)} to ${formatSlotTime(slot.ends_at)}`);
+      use.addEventListener('click', () => run(async () => {
         $('appointment-form').elements.starts_at.value = slot.starts_at.slice(0, 16);
         $('appointment-form').elements.ends_at.value = slot.ends_at.slice(0, 16);
         const practitioner = slot.practitioners.find((row) => !row.conflict_warnings?.length) || slot.practitioners[0];
@@ -1455,9 +1462,18 @@ function initialize() {
         const warnings = (practitioner?.conflict_warnings || []).length + (resource?.conflict_warnings || []).length;
         $('appointment-slot-status').textContent = `Selected ${slot.starts_at} to ${slot.ends_at}. ${warnings ? `${warnings} conflict warning(s); booking remains allowed.` : 'No conflict warning.'} The booking is still requested until confirmed.`;
         $('appointment-slot-panel').open = false;
-      });
-      return [`${slot.starts_at} – ${slot.ends_at}${slot.has_conflict_warnings ? ' · warning' : ''}`, slot.practitioners.map((row) => `${row.display_name} (${row.appointments_that_day} bookings)${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', '), slot.resources.map((row) => `${row.name} · ${row.resource_type}${row.conflict_warnings?.length ? ' ⚠ conflict' : ''}`).join(', ') || 'No resource required', use];
-    }));
+      }));
+      const time = element('strong', `${formatSlotTime(slot.starts_at)} – ${formatSlotTime(slot.ends_at)}`);
+      const vetNames = slot.practitioners.map((row) => `${row.display_name} · ${row.appointments_that_day} booking${row.appointments_that_day === 1 ? '' : 's'}${row.conflict_warnings?.length ? ' · conflict warning' : ''}`).join('; ') || 'No eligible veterinarian listed';
+      const resourceNames = slot.resources.map((row) => `${row.name} · ${row.resource_type}${row.conflict_warnings?.length ? ' · conflict warning' : ''}`).join('; ') || 'No resource required';
+      const details = element('span'); details.className = 'appointment-slot-choice-details';
+      details.append(element('span', `Veterinarians: ${vetNames}`), element('span', `Resources: ${resourceNames}`));
+      const actionLabel = element('span', 'Select slot'); actionLabel.className = 'appointment-slot-choice-action';
+      use.append(time, details, actionLabel);
+      slotList.append(use);
+    });
+    $('appointment-slot-records').replaceChildren(slotList);
+    $('appointment-slot-records').classList.add('scroll');
     $('appointment-slot-status').textContent = result.items.length
       ? `${result.items.length} eligible slots found. Times are ${result.timezone}; ${result.duration_minutes}-minute bookings including configured buffers. Current hard overlaps are excluded and rechecked when you request or confirm the booking.`
       : (result.message || 'No valid slots found in this date range.');

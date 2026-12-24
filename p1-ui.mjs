@@ -536,18 +536,30 @@ function initialize() {
         };
         const mutate = (action) => async () => {
           const body = { action, expected_version: row.version };
-          if (['cancel', 'reschedule'].includes(action)) { body.reason = $('change-reason').value.trim(); if (!body.reason) throw new Error('Enter a reason for this change.'); }
           if (action === 'cancel') {
             const answers = await actionDialog('Cancel appointment', [
+              { name: 'reason', label: 'Reason for cancellation', required: true, maxLength: 1000,
+                placeholder: 'Enter why this appointment is being cancelled.' },
               { name: 'requester', label: 'Who requested cancellation?', required: true, maxLength: 200 },
               { name: 'outcome', label: 'Cancellation outcome', type: 'select', required: true,
                 options: [{ value: 'CANCELLED', label: 'Cancelled; follow-up required' },
                   { value: 'CLOSED_NOT_PROCEEDING', label: 'Closed — not proceeding' }] },
             ], 'Cancel appointment');
             if (!answers) return false;
-            body.requester = answers.requester; body.outcome = answers.outcome;
+            body.reason = answers.reason; body.requester = answers.requester; body.outcome = answers.outcome;
           }
-          if (action === 'reschedule') { body.starts_at = iso($('new-start').value); body.ends_at = iso($('new-end').value); }
+          if (action === 'reschedule') {
+            const answers = await actionDialog('Reschedule appointment', [
+              { name: 'reason', label: 'Reason for rescheduling', required: true, maxLength: 1000,
+                placeholder: 'Enter why this appointment is being rescheduled.' },
+              { name: 'starts_at', label: 'New start (branch local time)', type: 'datetime-local',
+                value: localValue(new Date(row.starts_at)), required: true },
+              { name: 'ends_at', label: 'New end (branch local time)', type: 'datetime-local',
+                value: localValue(new Date(row.ends_at)), required: true },
+            ], 'Save new time');
+            if (!answers) return false;
+            body.reason = answers.reason; body.starts_at = iso(answers.starts_at); body.ends_at = iso(answers.ends_at);
+          }
           if (action === 'complete') {
             const answers = await actionDialog('Complete visit', [
               { name: 'disposition', label: 'Visit outcome', type: 'select', required: true,
@@ -1656,5 +1668,4 @@ function initialize() {
   const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0);
   $('window-start').value = localValue(new Date(tomorrow.getTime() - 3600000)); $('window-end').value = localValue(new Date(tomorrow.getTime() + 86400000));
   for (const input of $('appointment-form').querySelectorAll('input[type="datetime-local"]')) input.value = localValue(new Date(tomorrow.getTime() + (input.name === 'ends_at' ? 3600000 : 0)));
-  $('new-start').value = localValue(new Date(tomorrow.getTime() + 7200000)); $('new-end').value = localValue(new Date(tomorrow.getTime() + 10800000));
 }

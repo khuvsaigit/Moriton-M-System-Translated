@@ -795,6 +795,13 @@ function initialize() {
     $('inpatient-priority-status').textContent = result.items.length
       ? `${result.items.length} active inpatient episode(s). List refreshes from the latest assessment; recommendations are not final until vet review.`
       : 'No active inpatient episodes in this branch.';
+    // The older Mongolian inpatient census is backed by the prototype's local
+    // storage, while these episodes are persisted by the clinical API. Keep the
+    // page summary and navigation badges aligned with the authoritative API
+    // count, and label the lower local-record module separately in the UI.
+    const apiCount = result.items.filter((row) => row.status === 'ACTIVE').length;
+    if ($('inp-sub')) $('inp-sub').textContent = `${apiCount} active clinical API episode(s) · see the branch-scoped list above; the legacy local inpatient records below are separate.`;
+    for (const badgeId of ['bdg-i', 'bdg-i2']) if ($(badgeId)) $(badgeId).textContent = String(apiCount);
     $('inpatient-generate-priority-list').hidden = !can('inpatient.priority_list.generate');
     const listResult = await client.request('/api/v1/inpatient/priority-lists');
     const lists = listResult.items;

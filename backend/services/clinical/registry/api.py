@@ -456,7 +456,7 @@ class AppointmentActionView(APIView):
                     raise NotFound("Appointment not found.")
                 if appointment.version != _version(request.data):
                     return api_error(request, code="version_conflict", message="Appointment changed; refresh and retry.", status_code=409)
-                if appointment.status != Appointment.Status.COMPLETED or not appointment.follow_up_due_at:
+                if appointment.status not in {Appointment.Status.COMPLETED, Appointment.Status.NO_SHOW} or not appointment.follow_up_due_at:
                     raise ValidationError({"appointment": "This appointment has no open follow-up."})
                 before = appointment.follow_up_due_at.isoformat()
                 appointment.follow_up_due_at = None

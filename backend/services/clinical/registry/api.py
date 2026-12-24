@@ -424,6 +424,10 @@ class AppointmentActionView(APIView):
             return Response(_appointment_json(appointment))
         if action == "complete":
             scope = _scope(request, "appointment.complete")
+            disposition = str(request.data.get("disposition", ""))
+            if disposition == "INPATIENT":
+                _scope(request, "inpatient.manage")
+                _scope(request, "inpatient.read")
             due_at = parse_datetime(str(request.data.get("follow_up_due_at", ""))) if request.data.get("follow_up_due_at") else None
             if request.data.get("follow_up_due_at") and (due_at is None or due_at.utcoffset() is None):
                 raise ValidationError({"follow_up_due_at": "Use an ISO timestamp with an explicit timezone offset."})
@@ -431,7 +435,7 @@ class AppointmentActionView(APIView):
                 appointment = complete_appointment(
                     appointment_id=appointment_id, organization_id=scope.organization_id,
                     branch_id=scope.branch_id, actor_id=scope.actor_id,
-                    expected_version=_version(request.data), disposition=str(request.data.get("disposition", "")),
+                    expected_version=_version(request.data), disposition=disposition,
                     notes=str(request.data.get("notes", ""))[:4000], follow_up_due_at=due_at,
                     follow_up_owner=_uuid(request.data["follow_up_owner"], "follow_up_owner") if request.data.get("follow_up_owner") else None,
                 )

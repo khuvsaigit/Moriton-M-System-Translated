@@ -563,9 +563,11 @@ function initialize() {
           if (action === 'complete') {
             const answers = await actionDialog('Complete visit', [
               { name: 'disposition', label: 'Visit outcome', type: 'select', required: true,
+                help: 'Inpatient admission creates or links an active inpatient episode for this horse.',
                 options: [{ value: '', label: 'Choose an outcome…' }, { value: 'NO_FOLLOW_UP', label: 'Complete; no follow-up' },
                   { value: 'CONTACT_REQUIRED', label: 'Contact required' }, { value: 'APPOINTMENT_REQUIRED', label: 'Appointment required' },
-                  { value: 'INPATIENT', label: 'Inpatient admission' }, { value: 'REFERRED', label: 'Referred elsewhere' }] },
+                  ...(can('inpatient.manage') && can('inpatient.read') ? [{ value: 'INPATIENT', label: 'Inpatient admission' }] : []),
+                  { value: 'REFERRED', label: 'Referred elsewhere' }] },
               { name: 'notes', label: 'Completion notes', type: 'textarea', maxLength: 4000 },
               { name: 'follow_up_due_at', label: 'Follow-up due (branch local time; required for contact/appointment follow-up)',
                 type: 'datetime-local', value: localValue(new Date(Date.now() + 24 * 60 * 60 * 1000)) },

@@ -19,6 +19,7 @@ from .models import (
     Horse,
     Lead,
     LeadActivity,
+    InpatientEpisode,
     OutboxEvent,
     Practitioner,
     PractitionerQualification,
@@ -839,13 +840,44 @@ def complete_appointment(*, appointment_id: UUID, organization_id: UUID,
                     aggregate_version=visit.version, correlation_id=appointment.id,
                     details={"appointment_id": str(appointment.id), "disposition": disposition})
         lead_status = target_by_disposition[disposition]
+        inpatient_episode_id = None
+        if disposition == "INPATIENT":
+            # Completing a visit with an inpatient outcome must create or reuse the
+            # horse's active stay so it immediately appears in the inpatient queue.
+            horse = Horse.objects.select_for_update().get(
+                pk=appointment.horse_id, organization_id=organization_id, branch_id=branch_id,
+            )
+            episode = InpatientEpisode.objects.select_for_update().filter(
+                organization_id=organization_id, branch_id=branch_id,
+                horse=horse, status=InpatientEpisode.Status.ACTIVE,
+            ).first()
+            if episode is None:
+                episode = InpatientEpisode.objects.create(
+                    organization_id=organization_id, branch_id=branch_id,
+                    created_by=actor_id, horse=horse, visit=appointment.visit,
+                    admitted_at=timezone.now(),
+                    primary_practitioner_id=appointment.practitioner_id,
+                    location="",
+                )
+                inpatient_action = "inpatient.episode.admitted_from_appointment"
+            else:
+                inpatient_action = "inpatient.episode.linked_from_appointment"
+            inpatient_episode_id = str(episode.id)
+            AuditEvent.objects.create(
+                organization_id=organization_id, branch_id=branch_id, actor_id=actor_id,
+                action=inpatient_action, aggregate_type="inpatient_episode", aggregate_id=episode.id,
+                aggregate_version=episode.version, correlation_id=appointment.id,
+                details={"appointment_id": str(appointment.id), "visit_id": str(appointment.visit_id) if appointment.visit_id else None,
+                         "horse_id": str(appointment.horse_id), "reused_active_episode": inpatient_action.endswith("linked_from_appointment")},
+            )
         _update_appointment_lead(
             appointment=appointment, organization_id=organization_id, branch_id=branch_id,
             actor_id=actor_id, status=lead_status, kind="appointment_completed",
             closure_reason=("Visit completed; no follow-up required" if disposition == "NO_FOLLOW_UP" else ""),
             details={"disposition": disposition, "notes": notes.strip(),
                      "follow_up_due_at": follow_up_due_at.isoformat() if follow_up_due_at else None,
-                     "follow_up_owner": str(appointment.follow_up_owner) if appointment.follow_up_owner else None},
+                     "follow_up_owner": str(appointment.follow_up_owner) if appointment.follow_up_owner else None,
+                     "inpatient_episode_id": inpatient_episode_id},
         )
         AuditEvent.objects.create(
             organization_id=organization_id, branch_id=branch_id, actor_id=actor_id,
@@ -853,7 +885,8 @@ def complete_appointment(*, appointment_id: UUID, organization_id: UUID,
             aggregate_version=appointment.version, correlation_id=appointment.id,
             details={"expected_version": expected_version, "disposition": disposition,
                      "notes": notes.strip(), "follow_up_due_at": follow_up_due_at.isoformat() if follow_up_due_at else None,
-                     "follow_up_owner": str(appointment.follow_up_owner) if appointment.follow_up_owner else None},
+                     "follow_up_owner": str(appointment.follow_up_owner) if appointment.follow_up_owner else None,
+                     "inpatient_episode_id": inpatient_episode_id},
         )
         _queue_appointment_integrations(organization_id=organization_id, branch_id=branch_id,
             appointment=appointment, event="completed")

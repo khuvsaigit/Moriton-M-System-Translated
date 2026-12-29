@@ -249,14 +249,6 @@ paths:
         - {$ref: '#/components/parameters/WindowStart'}
         - {$ref: '#/components/parameters/WindowEnd'}
       responses: {'200': {description: 'Up to 200 scoped appointments and practitioner workload totals for an explicit timezone-aware window of at most 31 days; supports status, service, setting, arrival type, practitioner and resource filters'}}
-  /appointment-follow-ups:
-    get:
-      operationId: listAppointmentFollowUps
-      security: [{sessionAuth: []}]
-      parameters:
-        - {in: query, name: owner_id, schema: {type: string, format: uuid}}
-        - {in: query, name: overdue, schema: {type: boolean}}
-      responses: {'200': {description: 'Branch-scoped completed appointments with open follow-up dates and owners; appointment.read required'}}
     post:
       operationId: requestAppointment
       security: [{sessionAuth: []}]
@@ -266,8 +258,16 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/AppointmentRequest'}
       responses:
-        '201': {description: Requested slot validated against configured service rules; hard horse, veterinarian, supporting-staff and resource overlaps are rejected}
+        '201': {description: "Requested slot validated against configured service rules; hard horse, veterinarian, supporting-staff and resource overlaps are rejected"}
         '409': {description: Invalid configured booking rule or idempotency-key mismatch}
+  /appointment-follow-ups:
+    get:
+      operationId: listAppointmentFollowUps
+      security: [{sessionAuth: []}]
+      parameters:
+        - {in: query, name: owner_id, schema: {type: string, format: uuid}}
+        - {in: query, name: overdue, schema: {type: boolean}}
+      responses: {'200': {description: 'Branch-scoped completed appointments with open follow-up dates and owners; appointment.read required'}}
   /inpatient/episodes:
     get:
       operationId: listActiveInpatientEpisodes
@@ -368,13 +368,13 @@ paths:
         content:
           application/json:
             schema: {type: object, required: [action, expected_version], properties: {action: {type: string, enum: [approve, publish]}, expected_version: {type: integer, minimum: 1}}}
-      responses: {'200': {description: List approved or published with audit; publish queues a notification intent}, '403': {description: Action-specific list permission required}, '400': {description: List incomplete, wrong state, or stale version}}
+      responses: {'200': {description: "List approved or published with audit; publish queues a notification intent"}, '403': {description: "Action-specific list permission required"}, '400': {description: "List incomplete, wrong state, or stale version"}}
   /inpatient/episodes/{episode_id}/assignment-suggestions:
     get:
       operationId: suggestInpatientPractitioners
       security: [{sessionAuth: []}]
       parameters: [{in: path, name: episode_id, required: true, schema: {type: string, format: uuid}}]
-      responses: {'200': {description: On-shift candidates ranked by configured qualification, continuity and workload; inpatient.read required}}
+      responses: {'200': {description: "On-shift candidates ranked by configured qualification, continuity and workload; inpatient.read required"}}
   /inpatient/episodes/{episode_id}/assignment:
     post:
       operationId: assignInpatientPractitioner
@@ -445,7 +445,7 @@ paths:
                 closure_reason: {type: string, maxLength: 240}
                 horse_id: {type: [string, 'null'], format: uuid}
       description: Every manual status change requires a reason; closing also records closure_reason. Appointment and visit derived statuses are not directly editable.
-      responses: {'200': {description: Updated lead; status changes and assignment are appended to history}, '403': {description: lead.update and, when assigning, lead.assign required}, '404': {description: Lead or horse not found in branch}, '409': {description: Version conflict}}
+      responses: {'200': {description: "Updated lead; status changes and assignment are appended to history"}, '403': {description: "lead.update and, when assigning, lead.assign required"}, '404': {description: "Lead or horse not found in branch"}, '409': {description: "Version conflict"}}
   /leads/{lead_id}/intakes:
     post:
       operationId: linkReceptionIntakeToLead
@@ -514,7 +514,7 @@ paths:
     get:
       operationId: listReceptionTasks
       security: [{sessionAuth: []}]
-      responses: {'200': {description: Branch scoped reception tasks. Each item includes an internal UUID id and a readable intake_id of at most 16 characters. The reference contains the UTC submission date, a short hash derived from submission time/phone/UUID, and the caller phone's last five digits.}}
+      responses: {'200': {description: "Branch scoped reception tasks. Each item includes an internal UUID id and a readable intake_id of at most 16 characters. The reference contains the UTC submission date, a short hash derived from submission time/phone/UUID, and the caller phone's last five digits."}}
     post:
       operationId: createReceptionTask
       security: [{sessionAuth: []}]
@@ -524,7 +524,7 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ReceptionCreate'}
-      responses: {'201': {description: Reception task created as a separate intake with submission actor/time and audit history. The response includes id (UUID for API routes and linking), intake_id (at most 16 characters; IYYMMDD-XXXNNNNN, where NNNNN is the phone's last five digits and XXX is derived from exact UTC submission time, normalized phone, and UUID), and normalized phone in +976######## format.}, '400': {description: Validation error}, '403': {description: Permission denied}}
+      responses: {'201': {description: "Reception task created as a separate intake with submission actor/time and audit history. The response includes id (UUID for API routes and linking), intake_id (at most 16 characters; IYYMMDD-XXXNNNNN, where NNNNN is the phone's last five digits and XXX is derived from exact UTC submission time, normalized phone, and UUID), and normalized phone in +976######## format."}, '400': {description: Validation error}, '403': {description: Permission denied}}
   /reception/tasks/{task_id}/actions:
     post:
       operationId: transitionReceptionTask

@@ -155,7 +155,7 @@ def create_contact(*, organization_id: UUID, branch_id: UUID, actor_id: UUID,
 def set_horse_party_role(*, organization_id: UUID, branch_id: UUID, actor_id: UUID,
                          horse: Horse, contact: Contact, role: str,
                          valid_from: datetime, valid_to: datetime | None = None) -> HorsePartyRole:
-    if role not in {"owner", "representative", "payer"}:
+    if role not in {"owner", "representative", "payer", "trainer"}:
         raise ValueError("unsupported horse party role")
     if (horse.organization_id, horse.branch_id) != (organization_id, branch_id):
         raise ValueError("horse is outside the active scope")

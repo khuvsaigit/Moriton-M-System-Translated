@@ -50,8 +50,9 @@ hours; both are configurable through environment settings.
 
 Migration `0030` normalizes existing microchip identifiers where the normalized
 value is not already in use; `0031` adds staff display names; `0032` adds roster
-entry types; `0033` adds service bundles and appointment details; and `0034`
-adds cancellation requester and outcome fields. Run the normal Django migration
+entry types; `0033` adds service bundles and appointment details; `0034` adds
+cancellation requester and outcome fields; and `0035` records the trainer party
+role and finalized branch-hours index name. Run the normal Django migration
 command after deploying this release.
 
 The application queues audited, provider-neutral notification, emergency
@@ -111,7 +112,7 @@ LOCAL_AUTH_ROLE=Local Demo
 LOCAL_AUTH_PERMISSIONS=registry.read,registry.create,visit.create,appointment.request,appointment.confirm,appointment.arrive,demo.resource.create,pharmacy.read,pharmacy.prescribe,pharmacy.verify,pharmacy.dispense,pharmacy.administer
 ```
 
-For a memory-light demonstration, start only PostgreSQL and Clinical (not Integrations or Imaging) with `docker compose --env-file backend/.env -f backend/compose.yaml up -d --build postgres clinical`, then serve the repository root with `python3 -m http.server 5500 --bind 127.0.0.1`. Open `http://localhost:5500/?backendDemo=1` in the main dashboard and sign in as usual. Connect the separate local session, create a synthetic horse and room, then run request → confirm → arrival. The panel only accepts `http://localhost`, `http://127.0.0.1` or `http://[::1]` API addresses. The local scheduling-resource fixture endpoint is disabled unless both `DJANGO_DEBUG=1` and `MORITON_LOCAL_AUTH_ENABLED=1`.
+For a memory-light demonstration, start only PostgreSQL and Clinical (not Integrations or Imaging) with `docker compose --env-file backend/.env -f backend/compose.yaml up -d --build postgres clinical`, then serve the repository root with `python3 -m http.server 5500 --bind 127.0.0.1`. Open `http://localhost:5500/?localDemo=1&backendDemo=1` in the main dashboard. `localDemo=1` selects the local frontend mode and avoids the UAT Cognito redirect check; `backendDemo=1` shows the separate local backend demo panel. Connect the P1 Clinical API session, create synthetic records, and use the API-backed pages. The panel only accepts `http://localhost`, `http://127.0.0.1` or `http://[::1]` API addresses. The local mock session and scheduling-resource fixture endpoint are available only when both `DJANGO_DEBUG=1` and `MORITON_LOCAL_AUTH_ENABLED=1`.
 
 The standalone workflow is `http://localhost:5500/backend-preview.html`; it demonstrates the Clinical horse API, local visits and pharmacy records. Stop the backend with `docker compose --env-file backend/.env -f backend/compose.yaml down` (do not add `-v` if you want to keep the local database volume).
 

@@ -10,7 +10,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .api import _appointment_json, _horse_json, _scope, _task_json, _uuid, _version, _visit_json, normalize_mongolian_phone
+from .api import _appointment_json, _horse_json, _scope, _task_json, _uuid, _version, normalize_mongolian_phone
 from .errors import api_error
 from .models import (
     Appointment, AppointmentService, BranchWorkingHours, AuditEvent, BranchProfile, Contact, Horse, HorsePartyRole,
@@ -20,7 +20,7 @@ from .models import (
 from .security import scoped_atomic
 from .workflows import (
     DuplicateIdentity, create_contact, create_horse, create_manual_reception_task,
-    create_visit, set_horse_party_role, transition_reception_task,
+    set_horse_party_role, transition_reception_task,
 )
 
 
@@ -130,6 +130,7 @@ class CurrentBranchView(APIView):
 
     def post(self, request):
         scope = _scope(request, "branch.manage")
+        require_local_prototype()
         value = BranchInput(data=request.data)
         value.is_valid(raise_exception=True)
         try:
@@ -146,6 +147,7 @@ class CurrentBranchView(APIView):
 
     def patch(self, request):
         scope = _scope(request, "branch.manage")
+        require_local_prototype()
         value = BranchInput(data=request.data)
         value.is_valid(raise_exception=True)
         with scoped_atomic(scope.organization_id, scope.branch_id):

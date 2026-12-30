@@ -1504,7 +1504,13 @@ function nav(p, opts) {
   if (window.p1Exit) window.p1Exit();
   opts = opts || {};
   // Role-based access check — redirect to dashboard if not allowed
-  if (STATE.user && !canAccess(p)) {
+  const p1PagePermissions = {
+    leads: ['lead.read', 'lead.create', 'lead.update', 'lead.assign', 'lead.activity.create',
+      'reception.read', 'reception.create', 'intake.operator.create', 'call24.intake.create'],
+  };
+  const p1Allowed = Boolean(window.p1ClinicalApi?.connected
+    && p1PagePermissions[p]?.some(permission => window.p1ClinicalApi.can(permission)));
+  if (STATE.user && !canAccess(p) && !p1Allowed) {
     toast('You do not have permission to open this page.', 'err');
     p = 'dashboard';
   }

@@ -93,6 +93,11 @@ class R2FoundationsTests(TestCase):
             organization_id=self.organization_id, branch_id=self.branch_id,
             created_by=self.actor_id, display_name="Synthetic Practitioner",
         )
+        PractitionerShift.objects.create(
+            organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, practitioner=practitioner,
+            starts_at=self.starts_at - timedelta(minutes=30), ends_at=self.ends_at + timedelta(minutes=30),
+        )
         resource = ScheduleResource.objects.create(
             organization_id=self.organization_id, branch_id=self.branch_id,
             created_by=self.actor_id, name="Synthetic room", resource_type="room",
@@ -104,7 +109,7 @@ class R2FoundationsTests(TestCase):
             practitioner_id=practitioner.id, resource_id=resource.id, service_code="SYNTHETIC-DEFAULT",
         )
         self.assertEqual(first.status, Appointment.Status.REQUESTED)
-        with self.assertRaisesRegex(ValueError, "conflicts"):
+        with self.assertRaisesRegex(ValueError, "overlaps"):
             request_appointment(
                 organization_id=self.organization_id, branch_id=self.branch_id,
                 actor_id=uuid4(), horse_id=self.horse.id,
@@ -126,6 +131,15 @@ class R2FoundationsTests(TestCase):
         self.assertEqual(replacement.status, Appointment.Status.REQUESTED)
 
     def test_booking_confirmation_and_physical_arrival_are_separate_audited_actions(self):
+        practitioner = Practitioner.objects.create(
+            organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, display_name="Synthetic confirmation practitioner",
+        )
+        PractitionerShift.objects.create(
+            organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, practitioner=practitioner,
+            starts_at=self.starts_at - timedelta(minutes=30), ends_at=self.ends_at + timedelta(minutes=30),
+        )
         resource = ScheduleResource.objects.create(
             organization_id=self.organization_id, branch_id=self.branch_id,
             created_by=self.actor_id, name="Confirm room", resource_type="room",
@@ -133,7 +147,8 @@ class R2FoundationsTests(TestCase):
         appointment = request_appointment(
             organization_id=self.organization_id, branch_id=self.branch_id,
             actor_id=self.actor_id, horse_id=self.horse.id,
-            starts_at=self.starts_at, ends_at=self.ends_at, resource_id=resource.id, service_code="SYNTHETIC-DEFAULT",
+            starts_at=self.starts_at, ends_at=self.ends_at, practitioner_id=practitioner.id,
+            resource_id=resource.id, service_code="SYNTHETIC-DEFAULT",
         )
         with self.assertRaisesRegex(ValueError, "confirmed appointment"):
             mark_appointment_arrived(
@@ -222,8 +237,18 @@ class R2FoundationsTests(TestCase):
             "name": "Synthetic API demo room", "resource_type": "room",
         }, format="json")
         self.assertEqual(resource_response.status_code, 201, resource_response.data)
+        practitioner = Practitioner.objects.create(
+            organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, display_name="Synthetic HTTP practitioner",
+        )
+        PractitionerShift.objects.create(
+            organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, practitioner=practitioner,
+            starts_at=self.starts_at - timedelta(days=1), ends_at=self.ends_at + timedelta(days=1),
+        )
         response = client.post("/api/v1/appointments", {
             "horse_id": str(self.horse.id), "resource_id": resource_response.data["id"],
+            "practitioner_id": str(practitioner.id),
             "starts_at": self.starts_at.isoformat(), "ends_at": self.ends_at.isoformat(),
             "service_code": "SYNTHETIC-DEFAULT", "idempotency_key": str(uuid4()),
         }, format="json")

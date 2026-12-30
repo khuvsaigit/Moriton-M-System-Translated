@@ -379,7 +379,11 @@ function initialize() {
         heading.hidden = !hasVisible; list.hidden = !hasVisible;
       });
     }
-    for (const item of document.querySelectorAll('[data-page="leads"]')) item.hidden = !canLeads;
+    for (const item of document.querySelectorAll('[data-page="leads"]')) {
+      if (item.dataset.p1OriginalDisplay === undefined) item.dataset.p1OriginalDisplay = item.style.display;
+      item.hidden = !canLeads;
+      item.style.display = canLeads ? '' : 'none';
+    }
     for (const [id, permission] of [['branch-form', 'branch.manage'],
       ['resource-form', 'demo.resource.create'], ['appointment-form', 'appointment.request'],
       ['roster-admin-area', 'roster.manage'], ['lead-form', 'lead.create'],
@@ -407,6 +411,10 @@ function initialize() {
     for (const item of document.querySelectorAll('[data-p1-original-hidden]')) {
       item.hidden = item.dataset.p1OriginalHidden === '1';
       delete item.dataset.p1OriginalHidden;
+    }
+    for (const item of document.querySelectorAll('[data-p1-original-display]')) {
+      item.style.display = item.dataset.p1OriginalDisplay;
+      delete item.dataset.p1OriginalDisplay;
     }
   }
   async function loadBranch() {

@@ -27,6 +27,7 @@ class ReleaseWorkbenchTests(TestCase):
         self.room = ScheduleResource.objects.create(organization_id=self.org, branch_id=self.branch,
             created_by=self.actor, name="Synthetic room", resource_type="room")
         self.start = datetime(2026, 11, 19, 9, tzinfo=timezone.utc)
+        self.practitioner = None
         AppointmentService.objects.create(organization_id=self.org, branch_id=self.branch,
             created_by=self.actor, code="SYNTHETIC-DEFAULT", display_name="Synthetic default service")
         for weekday in range(7):
@@ -44,9 +45,22 @@ class ReleaseWorkbenchTests(TestCase):
         return client
 
     def reserve(self, start=None, branch=None, room=None):
+        appointment_start = start or self.start
+        if branch is None or branch == self.branch:
+            if self.practitioner is None:
+                self.practitioner = Practitioner.objects.create(
+                    organization_id=self.org, branch_id=self.branch,
+                    created_by=self.actor, display_name="Synthetic scheduled veterinarian",
+                )
+                PractitionerShift.objects.create(
+                    organization_id=self.org, branch_id=self.branch, created_by=self.actor,
+                    practitioner=self.practitioner, starts_at=appointment_start - timedelta(days=1),
+                    ends_at=appointment_start + timedelta(days=14),
+                )
         return request_appointment(organization_id=self.org, branch_id=branch or self.branch,
             actor_id=self.actor, horse_id=self.horse.id, resource_id=(room or self.room).id,
-            starts_at=start or self.start, ends_at=(start or self.start) + timedelta(hours=1),
+            practitioner_id=self.practitioner.id if branch is None or branch == self.branch else None,
+            starts_at=appointment_start, ends_at=appointment_start + timedelta(hours=1),
             service_code="SYNTHETIC-DEFAULT")
 
     def action(self, appointment, action, **extra):
@@ -93,10 +107,10 @@ class ReleaseWorkbenchTests(TestCase):
         self.assertEqual(self.client.post("/api/v1/contacts",
             {"display_name": "Forbidden"}, format="json").status_code, 403)
         appointment = self.reserve()
-        self.assertEqual(self.action(appointment, "cancel").status_code, 403)
+        self.assertEqual(self.action(appointment, "cancel").status_code, 200)
         appointment.refresh_from_db()
-        self.assertEqual(appointment.status, Appointment.Status.REQUESTED)
-        self.assertEqual(AuditEvent.objects.filter(action="appointment.cancelled").count(), 0)
+        self.assertEqual(appointment.status, Appointment.Status.CANCELLED)
+        self.assertEqual(AuditEvent.objects.filter(action="appointment.cancelled").count(), 1)
 
     def test_contacts_keep_shared_phone_separate_and_parties_preserve_roles(self):
         one = self.client.post("/api/v1/contacts", {"display_name": "Owner", "phone": "synthetic-phone"}, format="json")

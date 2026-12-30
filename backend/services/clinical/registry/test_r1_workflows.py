@@ -6,6 +6,7 @@ from rest_framework.test import APIClient
 
 from .models import (
     AuditEvent,
+    BranchProfile,
     ClinicalNoteRevision,
     Contact,
     InboxReceipt,
@@ -168,11 +169,14 @@ class R1VerticalSliceApiTests(TestCase):
         self.organization_id = uuid4()
         self.branch_id = uuid4()
         self.actor_id = uuid4()
+        BranchProfile.objects.create(organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, display_name="Synthetic intake branch", code="SYN-INTAKE")
         self.permissions = [
-            "registry.read", "registry.create", "reception.read", "reception.create",
+            "branch.read", "registry.read", "registry.create", "reception.read", "reception.create",
             "reception.assign", "reception.link", "reception.resolve", "visit.read",
             "visit.create", "visit.arrive", "visit.assign", "clinical_note.draft.write",
             "contact.read", "contact.create", "party.create", "roster.read", "roster.manage", "lead.update",
+            "call24.intake.create",
         ]
         ServiceMembership.objects.create(
             organization_id=self.organization_id, branch_id=self.branch_id,
@@ -233,6 +237,8 @@ class R1VerticalSliceApiTests(TestCase):
         response = self.client.post("/api/v1/reception/tasks", {
             "source": "call24_operator", "customer_name": "Synthetic caller",
             "phone": "+976 9911 2233", "summary": "Synthetic intake",
+            "intake_details": {"preferred_branch_id": str(self.branch_id)},
+            "idempotency_key": str(uuid4()),
         }, format="json")
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["phone"], "+97699112233")

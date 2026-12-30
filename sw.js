@@ -11,7 +11,7 @@
    ⚠️ Update APP_VERSION below with every release to purge stale cache.
    ============================================================ */
 
-const APP_VERSION = '20261127-r8-p1-pharmacy';
+const APP_VERSION = '20261230-local-p1-menu-fix';
 
 const SHELL_CACHE = 'moriton-shell-' + APP_VERSION;
 const ASSET_CACHE = 'moriton-assets-v1';

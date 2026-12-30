@@ -5,7 +5,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Appointment, AppointmentService, AuditEvent, BranchWorkingHours, ClinicalNoteRevision, Horse, ScreeningAnswer, ScreeningReview, ServiceMembership, Visit
+from .models import Appointment, AppointmentService, AuditEvent, BranchWorkingHours, ClinicalNoteRevision, Horse, Practitioner, PractitionerShift, ScreeningAnswer, ScreeningReview, ServiceMembership, Visit
 from .screening import create_screening_form, create_screening_form_version, publish_screening_form_version
 
 
@@ -28,6 +28,15 @@ class R4R5ApiTests(TestCase):
         for weekday in range(7):
             BranchWorkingHours.objects.create(organization_id=self.organization_id, branch_id=self.branch_id,
                 created_by=self.actor_id, weekday=weekday, opens_at=time(0), closes_at=time(23, 59))
+        self.practitioner = Practitioner.objects.create(
+            organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, display_name="R4/R5 Synthetic practitioner",
+        )
+        PractitionerShift.objects.create(
+            organization_id=self.organization_id, branch_id=self.branch_id,
+            created_by=self.actor_id, practitioner=self.practitioner,
+            starts_at=timezone.now() - timedelta(days=1), ends_at=timezone.now() + timedelta(days=7),
+        )
         self.membership = ServiceMembership.objects.create(
             organization_id=self.organization_id, branch_id=self.branch_id,
             actor_id=self.actor_id, role="clinician",
@@ -221,6 +230,7 @@ class R4R5ApiTests(TestCase):
         starts = timezone.now() + timedelta(days=1)
         appointment = self.client.post("/api/v1/appointments", {
             "horse_id": horse.data["id"], "resource_id": resource.data["id"], "starts_at": starts.isoformat(),
+            "practitioner_id": str(self.practitioner.id),
             "ends_at": (starts + timedelta(hours=1)).isoformat(), "service_code": "SYNTHETIC-DEFAULT",
             "idempotency_key": str(uuid4()),
         }, format="json")
